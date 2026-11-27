@@ -66,18 +66,19 @@ const state = {
 };
 
 // Map setup
-const map = L.map('map').setView([52.36, 5.35], 9);
+const map = L.map('map', { preferCanvas: true }).setView([52.36, 5.35], 9);
 L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
   maxZoom: 19,
   attribution: '&copy; OpenStreetMap-bijdragers'
 }).addTo(map);
 
-// 1. Marker Clustering voor 5.000 markers
+// 1. Marker Clustering voor 5.000 markers (geoptimaliseerd)
 const clusterGroup = L.markerClusterGroup({
   chunkedLoading: true,
-  maxClusterRadius: 55,
+  maxClusterRadius: 65,
   spiderfyOnMaxZoom: true,
-  disableClusteringAtZoom: 16
+  disableClusteringAtZoom: 18,
+  removeOutsideVisibleBounds: true
 });
 map.addLayer(clusterGroup);
 
@@ -249,29 +250,97 @@ function renderProjectSummary() {
   });
 }
 
+const PNG_ICON_CACHE = new Map();
+const DIV_ICON_CACHE = new Map();
+
+function precacheIconsAsPng() {
+  const urls = [
+    'assets/icons/J16.svg',
+    'assets/icons/A01-50s.svg',
+    'assets/icons/a01%20030.svg',
+    'assets/icons/F01.svg',
+    'assets/icons/Afzethek.svg',
+    'assets/icons/Verkeersbaken.svg',
+    'assets/icons/Verkeerszuil.svg'
+  ];
+
+  return Promise.all(
+    urls.map(
+      (url) =>
+        new Promise((resolve) => {
+          if (PNG_ICON_CACHE.has(url)) return resolve();
+          const img = new Image();
+          img.onload = () => {
+            try {
+              const canvas = document.createElement('canvas');
+              canvas.width = 48;
+              canvas.height = 48;
+              const ctx = canvas.getContext('2d');
+              ctx.drawImage(img, 0, 0, 48, 48);
+              PNG_ICON_CACHE.set(url, canvas.toDataURL('image/png'));
+            } catch {
+              // Val terug op originele URL
+            }
+            resolve();
+          };
+          img.onerror = () => resolve();
+          img.src = url;
+        })
+    )
+  );
+}
+
+function getMaterialIconUrl(tracker) {
+  const mat = (tracker.materiaal || '').toUpperCase();
+  if (mat.includes('J16')) return 'assets/icons/J16.svg';
+  if (mat.includes('A01-50')) return 'assets/icons/A01-50s.svg';
+  if (mat.includes('A01') || mat.includes('030')) return 'assets/icons/a01%20030.svg';
+  if (mat.includes('F05') || mat.includes('F01')) return 'assets/icons/F01.svg';
+  if (mat.includes('ZUIL')) return 'assets/icons/Verkeerszuil.svg';
+  if (tracker.type === 'Hek') return 'assets/icons/Afzethek.svg';
+  if (tracker.type === 'Baken') return 'assets/icons/Verkeersbaken.svg';
+  return 'assets/icons/J16.svg';
+}
+
+function createMaterialDivIcon(tracker, isSelected) {
+  const meta = STATUS_META[tracker.status] || STATUS_META.ok;
+  const svgUrl = getMaterialIconUrl(tracker);
+  const iconSrc = PNG_ICON_CACHE.get(svgUrl) || svgUrl;
+  const cacheKey = `${svgUrl}|${tracker.status}|${isSelected ? 1 : 0}`;
+  if (DIV_ICON_CACHE.has(cacheKey)) return DIV_ICON_CACHE.get(cacheKey);
+
+  const size = isSelected ? 36 : 30;
+  const icon = L.divIcon({
+    className: 'rm-marker-wrapper',
+    html: `<div class="rm-map-icon ${isSelected ? 'selected' : ''}" style="border-color:${meta.color};width:${size}px;height:${size}px;"><img src="${iconSrc}" alt="${tracker.type}" /></div>`,
+    iconSize: [size, size],
+    iconAnchor: [size / 2, size / 2],
+    popupAnchor: [0, -size / 2]
+  });
+  DIV_ICON_CACHE.set(cacheKey, icon);
+  return icon;
+}
+
 function renderMap(list) {
   clusterGroup.clearLayers();
   const markers = [];
 
   for (const t of list) {
-    const meta = STATUS_META[t.status] || STATUS_META.ok;
     const isSelected = t.id === selectedId;
-    const marker = L.circleMarker([t.lat, t.lon], {
-      radius: isSelected ? 10 : 7,
-      color: isSelected ? '#0f172a' : '#ffffff',
-      weight: isSelected ? 3 : 1.5,
-      fillColor: meta.color,
-      fillOpacity: 0.9
+    const marker = L.marker([t.lat, t.lon], {
+      icon: createMaterialDivIcon(t, isSelected)
     });
 
-    marker.bindPopup(`
-      <strong>${t.materiaal}</strong> — ${t.project}<br/>
-      <small>${t.locatieNaam}</small><br/>
-      Status: <strong>${meta.label}</strong><br/>
-      Batterij: ${t.batterijPct}% (~${estimateBatteryDays(t.batterijPct)} dgn)
-    `);
-
     marker.on('click', () => {
+      const meta = STATUS_META[t.status] || STATUS_META.ok;
+      marker
+        .bindPopup(
+          `<strong>${t.materiaal}</strong> — ${t.project}<br/>
+          <small>${t.locatieNaam}</small><br/>
+          Status: <strong>${meta.label}</strong><br/>
+          Batterij: ${t.batterijPct}% (~${estimateBatteryDays(t.batterijPct)} dgn)`
+        )
+        .openPopup();
       selectedId = t.id;
       renderDetail();
       renderHistoryOnMap();
@@ -337,9 +406,12 @@ function renderDetail() {
   detailContent.className = 'detail-body';
   detailContent.innerHTML = `
     <div class="detail-title-row">
-      <div>
-        <h3 class="detail-title">${item.materiaal}</h3>
-        <div class="detail-sub">${item.type} · ${item.project}</div>
+      <div class="detail-title-with-icon">
+        <img src="${getMaterialIconUrl(item)}" alt="${item.type}" class="detail-icon" />
+        <div>
+          <h3 class="detail-title">${item.materiaal}</h3>
+          <div class="detail-sub">${item.type} · ${item.project}</div>
+        </div>
       </div>
       <span class="badge badge-${item.status}">${meta.label}</span>
     </div>
@@ -626,7 +698,7 @@ function parseHistory(rawJson, row) {
   ];
 }
 
-function loadWorkbookFromArrayBuffer(buffer, sourceLabel) {
+async function loadWorkbookFromArrayBuffer(buffer, sourceLabel) {
   const wb = XLSX.read(buffer, { type: 'array' });
 
   const projectsSheet = wb.Sheets['Projecten'];
@@ -672,8 +744,13 @@ function loadWorkbookFromArrayBuffer(buffer, sourceLabel) {
 
   state.page = 1;
   populateOptions();
+  await precacheIconsAsPng();
   renderAll();
-  showDataBanner(`Bronbestand geladen: ${sourceLabel} (${trackers.length.toLocaleString('nl-NL')} trackers).`);
+  const subtitleEl = document.getElementById('header-subtitle');
+  if (subtitleEl) {
+    subtitleEl.textContent = `Live locaties van ${trackers.length.toLocaleString('nl-NL')} trackers`;
+  }
+  dataBanner.classList.add('hidden');
 }
 
 document.getElementById('btn-import').addEventListener('click', () => {
@@ -720,7 +797,6 @@ const loginSmsToast = document.getElementById('login-sms-toast');
 const qrSetupBox = document.getElementById('qr-setup-box');
 const loginQrImg = document.getElementById('login-qr-img');
 const loginQrSecret = document.getElementById('login-qr-secret');
-const userBadge = document.getElementById('user-badge');
 
 let activePhone = '';
 let dataLoaded = false;
@@ -736,7 +812,6 @@ function clearLoginMessages() {
 }
 
 function enterDashboard(phone) {
-  userBadge.textContent = `📱 ${phone}`;
   loginScreen.classList.add('hidden');
   appShell.classList.remove('hidden');
   setTimeout(() => map.invalidateSize(), 50);
@@ -832,7 +907,7 @@ function enterDashboard(phone) {
           loginScreen.classList.remove('hidden');
         });
 
-        // Init: controleer bestaande server-sessie
+        // Init: controleer bestaande server-sessie zonder login-scherm te flitsen
         (async function checkSession() {
           try {
             const res = await fetch('/api/me');
@@ -840,9 +915,11 @@ function enterDashboard(phone) {
               const data = await res.json();
               if (data.authenticated) {
                 enterDashboard(data.phone);
+                return;
               }
             }
           } catch {
             // Nog niet ingelogd
           }
+          loginScreen.classList.remove('hidden');
         })();

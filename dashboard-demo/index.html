@@ -17,7 +17,7 @@
 
 <body>
   <!-- SSO Login Screen -->
-  <section id="login-screen" class="login-screen" aria-label="SSO Inloggen">
+  <section id="login-screen" class="login-screen hidden" aria-label="SSO Inloggen">
     <div class="login-card">
       <img src="assets/rm-logo.png" alt="RM Verkeerstechniek logo" class="login-logo" />
       <h2>SSO Inloggen</h2>
@@ -62,11 +62,10 @@
         <img src="assets/rm-logo.png" alt="RM Verkeerstechniek logo" class="brand-logo" />
         <div>
           <h1>Materiaal Tracking Dashboard</h1>
-          <p class="subtitle">Schaaltest met 5.000 trackers · Clustering, Geofencing, Onderhoud &amp; Historie</p>
+          <p class="subtitle" id="header-subtitle">Live locaties van 0 trackers</p>
         </div>
       </div>
       <div class="topbar-actions">
-        <span id="user-badge" class="user-badge">📱 0683143242</span>
         <input id="excel-file-input" type="file" accept=".xlsx,.xls" hidden />
         <button id="btn-import" class="btn btn-secondary" type="button">
           📂 Laad Excel (.xlsx)
