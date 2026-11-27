@@ -696,3 +696,153 @@ tbody tr.selected {
 .btn-excel:hover {
   background: #185c37;
 }
+
+.data-banner {
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  color: #1e3a8a;
+  border-radius: var(--radius);
+  padding: 10px 14px;
+  font-size: 0.85rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.data-banner.error {
+  background: #fee2e2;
+  border-color: #fecaca;
+  color: #991b1b;
+}
+
+.data-banner.hidden {
+  display: none;
+}
+
+/* SSO Login Screen */
+.hidden {
+  display: none !important;
+}
+
+.login-screen {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: linear-gradient(135deg, #f8fafc 0%, #e2e8f0 100%);
+}
+
+.login-card {
+  width: min(410px, 100%);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 28px 26px;
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.1);
+}
+
+.login-logo {
+  height: 44px;
+  width: auto;
+  display: block;
+  margin-bottom: 16px;
+}
+
+.login-card h2 {
+  margin: 0 0 6px;
+  font-size: 1.25rem;
+}
+
+.login-subtitle {
+  margin: 0 0 18px;
+  font-size: 0.86rem;
+  color: var(--muted);
+}
+
+.login-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.login-form label {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.login-form input {
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 0.95rem;
+  font-family: inherit;
+}
+
+.login-btn {
+  width: 100%;
+  padding: 10px 14px;
+  margin-top: 4px;
+}
+
+.login-alert {
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 0.83rem;
+  margin-bottom: 14px;
+}
+
+.login-alert.error {
+  background: #fee2e2;
+  color: #991b1b;
+  border: 1px solid #fecaca;
+}
+
+.login-alert.info {
+  background: #eff6ff;
+  color: #1e3a8a;
+  border: 1px solid #bfdbfe;
+}
+
+.user-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 10px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  color: var(--text);
+  font-size: 0.8rem;
+  font-weight: 600;
+}
+
+.qr-setup-box {
+  background: #f8fafc;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 12px;
+  text-align: center;
+  margin-bottom: 4px;
+}
+
+.qr-hint {
+  margin: 0 0 10px;
+  font-size: 0.8rem;
+  color: var(--text);
+}
+
+.login-qr-img {
+  width: 170px;
+  height: 170px;
+  border-radius: 8px;
+  background: #fff;
+  padding: 6px;
+  border: 1px solid var(--border);
+}
+
+.qr-secret {
+  margin-top: 8px;
+  font-size: 0.74rem;
+  color: var(--muted);
+  word-break: break-all;
+}

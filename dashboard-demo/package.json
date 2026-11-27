@@ -1,0 +1,13 @@
+{
+  "name": "rm-verkeerstechniek-dashboard",
+  "version": "1.0.0",
+  "private": true,
+  "description": "RM Verkeerstechniek Materiaal Tracking Dashboard met gratis server-side SSO + TOTP",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "qrcode": "^1.5.4"
+  }
+}

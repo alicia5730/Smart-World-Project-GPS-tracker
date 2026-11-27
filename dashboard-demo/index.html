@@ -16,185 +16,237 @@
 </head>
 
 <body>
-  <header class="topbar">
-    <div class="brand">
-      <img src="assets/rm-logo.png" alt="RM Verkeerstechniek logo" class="brand-logo" />
-      <div>
-        <h1>Materiaal Tracking Dashboard</h1>
-        <p class="subtitle">Schaaltest met 5.000 trackers · Clustering, Geofencing, Onderhoud &amp; Historie</p>
-      </div>
+  <!-- SSO Login Screen -->
+  <section id="login-screen" class="login-screen" aria-label="SSO Inloggen">
+    <div class="login-card">
+      <img src="assets/rm-logo.png" alt="RM Verkeerstechniek logo" class="login-logo" />
+      <h2>SSO Inloggen</h2>
+      <p class="login-subtitle">Meld je aan met je geautoriseerde RM Verkeerstechniek telefoonnummer.</p>
+
+      <div id="login-error" class="login-alert error hidden" role="alert"></div>
+      <div id="login-sms-toast" class="login-alert info hidden" role="status"></div>
+
+      <form id="login-phone-form" class="login-form">
+        <label for="login-phone">Telefoonnummer</label>
+        <input id="login-phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="06..." required />
+        <button class="btn btn-primary login-btn" type="submit">
+          Ga verder met Authenticator SSO (gratis)
+        </button>
+      </form>
+
+      <form id="login-otp-form" class="login-form hidden">
+        <div id="qr-setup-box" class="qr-setup-box hidden">
+          <p class="qr-hint">Scan deze QR-code 1x met <strong>Google Authenticator</strong> of <strong>Microsoft
+              Authenticator</strong> (100% gratis, geen SMS-kosten):</p>
+          <img id="login-qr-img" alt="Authenticator QR-code" class="login-qr-img" />
+          <div class="qr-secret">Sleutel: <code id="login-qr-secret"></code></div>
+        </div>
+        <label for="login-otp">6-cijferige code uit Authenticator-app</label>
+        <input id="login-otp" type="text" inputmode="numeric" maxlength="6" placeholder="123456" required />
+        <button class="btn btn-primary login-btn" type="submit">
+          Verifiëren &amp; Inloggen
+        </button>
+        <button id="login-show-qr" class="btn btn-secondary login-btn" type="button">
+          QR-code tonen / opnieuw koppelen
+        </button>
+        <button id="login-back" class="btn btn-ghost login-btn" type="button">
+          ← Ander nummer invoeren
+        </button>
+      </form>
     </div>
-    <div class="topbar-actions">
+  </section>
+
+  <div id="app-shell" class="hidden">
+    <header class="topbar">
+      <div class="brand">
+        <img src="assets/rm-logo.png" alt="RM Verkeerstechniek logo" class="brand-logo" />
+        <div>
+          <h1>Materiaal Tracking Dashboard</h1>
+          <p class="subtitle">Schaaltest met 5.000 trackers · Clustering, Geofencing, Onderhoud &amp; Historie</p>
+        </div>
+      </div>
+      <div class="topbar-actions">
+        <span id="user-badge" class="user-badge">📱 0683143242</span>
+        <input id="excel-file-input" type="file" accept=".xlsx,.xls" hidden />
+        <button id="btn-import" class="btn btn-secondary" type="button">
+          📂 Laad Excel (.xlsx)
+        </button>
         <button id="btn-export" class="btn btn-excel" type="button">
           ⬇ Exporteer naar Excel (.csv)
         </button>
-    </div>
-  </header>
+        <button id="btn-logout" class="btn btn-ghost" type="button">
+          Uitloggen
+        </button>
+      </div>
+    </header>
 
-  <main class="container">
-    <!-- KPI Cards -->
-    <section class="kpi-grid" aria-label="Overzicht statistieken">
-      <button class="kpi-card active" data-status-filter="all" type="button">
-        <span class="kpi-label">Totaal trackers</span>
-        <span class="kpi-value" id="kpi-total">0</span>
-        <span class="kpi-hint">Klik voor alles</span>
-      </button>
-      <button class="kpi-card kpi-ok" data-status-filter="ok" type="button">
-        <span class="kpi-label">Actief / Op locatie</span>
-        <span class="kpi-value" id="kpi-ok">0</span>
-        <span class="kpi-hint">Binnen projectzone (geofence)</span>
-      </button>
-      <button class="kpi-card kpi-moved" data-status-filter="moved" type="button">
-        <span class="kpi-label">Afwijkende locatie</span>
-        <span class="kpi-value" id="kpi-moved">0</span>
-        <span class="kpi-hint">Buiten projectzone</span>
-      </button>
-      <button class="kpi-card kpi-battery" data-status-filter="low_battery" type="button">
-        <span class="kpi-label">Batterij bijna leeg</span>
-        <span class="kpi-value" id="kpi-battery">0</span>
-        <span class="kpi-hint">&lt; 20% · Onderhoud nodig</span>
-      </button>
-      <button class="kpi-card kpi-offline" data-status-filter="offline" type="button">
-        <span class="kpi-label">Lang geen signaal</span>
-        <span class="kpi-value" id="kpi-offline">0</span>
-        <span class="kpi-hint">&gt; 24 uur geen update</span>
-      </button>
-    </section>
+    <main class="container">
+      <div id="data-status-banner" class="data-banner hidden" role="status"></div>
+      <!-- KPI Cards -->
+      <section class="kpi-grid" aria-label="Overzicht statistieken">
+        <button class="kpi-card active" data-status-filter="all" type="button">
+          <span class="kpi-label">Totaal trackers</span>
+          <span class="kpi-value" id="kpi-total">0</span>
+          <span class="kpi-hint">Klik voor alles</span>
+        </button>
+        <button class="kpi-card kpi-ok" data-status-filter="ok" type="button">
+          <span class="kpi-label">Actief / Op locatie</span>
+          <span class="kpi-value" id="kpi-ok">0</span>
+          <span class="kpi-hint">Binnen projectzone (geofence)</span>
+        </button>
+        <button class="kpi-card kpi-moved" data-status-filter="moved" type="button">
+          <span class="kpi-label">Afwijkende locatie</span>
+          <span class="kpi-value" id="kpi-moved">0</span>
+          <span class="kpi-hint">Buiten projectzone</span>
+        </button>
+        <button class="kpi-card kpi-battery" data-status-filter="low_battery" type="button">
+          <span class="kpi-label">Batterij bijna leeg</span>
+          <span class="kpi-value" id="kpi-battery">0</span>
+          <span class="kpi-hint">&lt; 20% · Onderhoud nodig</span>
+        </button>
+        <button class="kpi-card kpi-offline" data-status-filter="offline" type="button">
+          <span class="kpi-label">Lang geen signaal</span>
+          <span class="kpi-value" id="kpi-offline">0</span>
+          <span class="kpi-hint">&gt; 24 uur geen update</span>
+        </button>
+      </section>
 
-    <!-- Filters -->
-    <section class="filters-bar" aria-label="Filters">
-      <div class="filter-group filter-search">
-        <label for="search-input">Zoeken</label>
-        <input id="search-input" type="search"
-          placeholder="Zoek op materiaal (bijv. Bord J16_1), tracker-ID of plaats..." />
-      </div>
-      <div class="filter-group">
-        <label for="project-filter">Project</label>
-        <select id="project-filter">
-          <option value="all">Alle projecten</option>
-        </select>
-      </div>
-      <div class="filter-group">
-        <label for="type-filter">Materiaaltype</label>
-        <select id="type-filter">
-          <option value="all">Alle types</option>
-          <option value="Bord">Bord</option>
-          <option value="Hek">Hek</option>
-          <option value="Baken">Baken</option>
-        </select>
-      </div>
-      <div class="filter-group">
-        <label for="status-filter">Status</label>
-        <select id="status-filter">
-          <option value="all">Alle statussen</option>
-          <option value="ok">OK (Binnen geofence)</option>
-          <option value="moved">Afwijkende locatie</option>
-          <option value="low_battery">Batterij bijna leeg</option>
-          <option value="offline">Lang geen signaal</option>
-        </select>
-      </div>
-      <button id="btn-reset" class="btn btn-ghost" type="button">Filters wissen</button>
-    </section>
+      <!-- Filters -->
+      <section class="filters-bar" aria-label="Filters">
+        <div class="filter-group filter-search">
+          <label for="search-input">Zoeken</label>
+          <input id="search-input" type="search"
+            placeholder="Zoek op materiaal (bijv. Bord J16_1), tracker-ID of plaats..." />
+        </div>
+        <div class="filter-group">
+          <label for="project-filter">Project</label>
+          <select id="project-filter">
+            <option value="all">Alle projecten</option>
+          </select>
+        </div>
+        <div class="filter-group">
+          <label for="type-filter">Materiaaltype</label>
+          <select id="type-filter">
+            <option value="all">Alle types</option>
+            <option value="Bord">Bord</option>
+            <option value="Hek">Hek</option>
+            <option value="Baken">Baken</option>
+          </select>
+        </div>
+        <div class="filter-group">
+          <label for="status-filter">Status</label>
+          <select id="status-filter">
+            <option value="all">Alle statussen</option>
+            <option value="ok">OK (Binnen geofence)</option>
+            <option value="moved">Afwijkende locatie</option>
+            <option value="low_battery">Batterij bijna leeg</option>
+            <option value="offline">Lang geen signaal</option>
+          </select>
+        </div>
+        <button id="btn-reset" class="btn btn-ghost" type="button">Filters wissen</button>
+      </section>
 
-    <!-- Map + Detail Panel -->
-    <section class="workspace-grid">
-      <div class="card map-card">
-        <div class="card-header">
-          <div>
-            <h2>Live Kaartoverzicht (Geclusterd)</h2>
-            <p class="card-subtitle">Zoom in voor losse materialen · Klik op een materiaal voor het verplaatsingspad</p>
-          </div>
-          <div class="map-controls">
-            <label class="toggle-label">
-              <input id="toggle-geofences" type="checkbox" checked />
-              Toon projectzones (geofences)
-            </label>
-            <div class="legend">
-              <span class="legend-item"><i class="dot dot-ok"></i> OK</span>
-              <span class="legend-item"><i class="dot dot-moved"></i> Verplaatst</span>
-              <span class="legend-item"><i class="dot dot-battery"></i> Batterij laag</span>
-              <span class="legend-item"><i class="dot dot-offline"></i> Geen signaal</span>
+      <!-- Map + Detail Panel -->
+      <section class="workspace-grid">
+        <div class="card map-card">
+          <div class="card-header">
+            <div>
+              <h2>Live Kaartoverzicht (Geclusterd)</h2>
+              <p class="card-subtitle">Zoom in voor losse materialen · Klik op een materiaal voor het verplaatsingspad
+              </p>
+            </div>
+            <div class="map-controls">
+              <label class="toggle-label">
+                <input id="toggle-geofences" type="checkbox" checked />
+                Toon projectzones (geofences)
+              </label>
+              <div class="legend">
+                <span class="legend-item"><i class="dot dot-ok"></i> OK</span>
+                <span class="legend-item"><i class="dot dot-moved"></i> Verplaatst</span>
+                <span class="legend-item"><i class="dot dot-battery"></i> Batterij laag</span>
+                <span class="legend-item"><i class="dot dot-offline"></i> Geen signaal</span>
+              </div>
             </div>
           </div>
+          <div id="map" aria-label="Kaart met verkeersmaterialen"></div>
         </div>
-        <div id="map" aria-label="Kaart met verkeersmaterialen"></div>
-      </div>
 
-      <aside class="card detail-card" aria-label="Tracker details">
+        <aside class="card detail-card" aria-label="Tracker details">
+          <div class="card-header">
+            <h2>Materiaaldetails &amp; Historie</h2>
+          </div>
+          <div id="detail-content" class="detail-empty">
+            <p>Klik op een marker op de kaart of een rij in de tabel om alle gegevens en de verplaatsingshistorie te
+              bekijken.</p>
+          </div>
+        </aside>
+      </section>
+
+      <!-- Project Maintenance & Management by Exception -->
+      <section class="card">
         <div class="card-header">
-          <h2>Materiaaldetails &amp; Historie</h2>
+          <div>
+            <h2>Onderhoud &amp; Afwijkingen per Project (Management by Exception)</h2>
+            <p class="card-subtitle">Klik op een aantal om direct te filteren op de trackers die aandacht nodig hebben
+              (bijv. voor een onderhoudsrit)</p>
+          </div>
         </div>
-        <div id="detail-content" class="detail-empty">
-          <p>Klik op een marker op de kaart of een rij in de tabel om alle gegevens en de verplaatsingshistorie te
-            bekijken.</p>
+        <div class="table-wrapper">
+          <table>
+            <thead>
+              <tr>
+                <th>Project</th>
+                <th>Geofence straal</th>
+                <th>Totaal materialen</th>
+                <th>Afwijkende locatie</th>
+                <th>Batterij &lt; 20% (Onderhoud)</th>
+                <th>Lang geen signaal</th>
+              </tr>
+            </thead>
+            <tbody id="project-summary-body"></tbody>
+          </table>
         </div>
-      </aside>
-    </section>
+      </section>
 
-    <!-- Project Maintenance & Management by Exception -->
-    <section class="card">
-      <div class="card-header">
-        <div>
-          <h2>Onderhoud &amp; Afwijkingen per Project (Management by Exception)</h2>
-          <p class="card-subtitle">Klik op een aantal om direct te filteren op de trackers die aandacht nodig hebben
-            (bijv. voor een onderhoudsrit)</p>
+      <!-- Data Table with Pagination -->
+      <section class="card table-card">
+        <div class="card-header">
+          <div>
+            <h2>Materialen &amp; Trackergegevens (<span id="visible-count">0</span> resultaten)</h2>
+            <p class="card-subtitle">Paginering actief (50 per pagina) zodat 5.000 trackers snel blijven · Exporteer
+              gefilterde selectie naar Excel</p>
+          </div>
+          <div class="pagination" id="pagination-controls">
+            <button id="page-prev" class="btn btn-ghost btn-sm" type="button">← Vorige</button>
+            <span id="page-info" class="page-info">Pagina 1 van 1</span>
+            <button id="page-next" class="btn btn-ghost btn-sm" type="button">Volgende →</button>
+          </div>
         </div>
-      </div>
-      <div class="table-wrapper">
-        <table>
-          <thead>
-            <tr>
-              <th>Project</th>
-              <th>Geofence straal</th>
-              <th>Totaal materialen</th>
-              <th>Afwijkende locatie</th>
-              <th>Batterij &lt; 20% (Onderhoud)</th>
-              <th>Lang geen signaal</th>
-            </tr>
-          </thead>
-          <tbody id="project-summary-body"></tbody>
-        </table>
-      </div>
-    </section>
-
-    <!-- Data Table with Pagination -->
-    <section class="card table-card">
-      <div class="card-header">
-        <div>
-          <h2>Materialen &amp; Trackergegevens (<span id="visible-count">0</span> resultaten)</h2>
-          <p class="card-subtitle">Paginering actief (50 per pagina) zodat 5.000 trackers snel blijven · Exporteer
-            gefilterde selectie naar Excel</p>
+        <div class="table-wrapper">
+          <table>
+            <thead>
+              <tr>
+                <th>Materiaal</th>
+                <th>Type</th>
+                <th>Project</th>
+                <th>Tracker ID</th>
+                <th>Laatst bekende locatie</th>
+                <th>Laatst bijgewerkt</th>
+                <th>Batterij &amp; Restduur</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody id="table-body"></tbody>
+          </table>
         </div>
-        <div class="pagination" id="pagination-controls">
-          <button id="page-prev" class="btn btn-ghost btn-sm" type="button">← Vorige</button>
-          <span id="page-info" class="page-info">Pagina 1 van 1</span>
-          <button id="page-next" class="btn btn-ghost btn-sm" type="button">Volgende →</button>
-        </div>
-      </div>
-      <div class="table-wrapper">
-        <table>
-          <thead>
-            <tr>
-              <th>Materiaal</th>
-              <th>Type</th>
-              <th>Project</th>
-              <th>Tracker ID</th>
-              <th>Laatst bekende locatie</th>
-              <th>Laatst bijgewerkt</th>
-              <th>Batterij &amp; Restduur</th>
-              <th>Status</th>
-            </tr>
-          </thead>
-          <tbody id="table-body"></tbody>
-        </table>
-      </div>
-    </section>
-  </main>
+      </section>
+    </main>
+  </div>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
     integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
   <script src="https://unpkg.com/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
-  <script src="data.js"></script>
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
   <script src="app.js"></script>
 </body>
 

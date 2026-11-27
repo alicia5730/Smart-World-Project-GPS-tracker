@@ -6,8 +6,55 @@ const STATUS_META = {
 };
 
 const PAGE_SIZE = 50;
-const trackers = INITIAL_TRACKERS;
+let PROJECTS = {};
+let trackers = [];
 let selectedId = 'RM-TRK-0002'; // Start met Bord J16_1 (Project Zeewolde -> Haarlem)
+
+function haversineKm(lat1, lon1, lat2, lon2) {
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+function evaluateTrackerStatus(tracker, referenceNowMs = Date.now()) {
+  const proj = PROJECTS[tracker.project];
+  const hoursOffline = (referenceNowMs - new Date(tracker.laatstBijgewerkt).getTime()) / 3600000;
+
+  if (proj) {
+    const distKm = haversineKm(proj.lat, proj.lon, tracker.lat, tracker.lon);
+    tracker.afstandKm = distKm;
+    if (distKm > proj.radiusKm) {
+      tracker.status = 'moved';
+      tracker.melding = `Afwijkende locatie: ${distKm.toFixed(1)} km buiten geofence van ${tracker.project} (max ${proj.radiusKm} km).`;
+      return tracker;
+    }
+  }
+
+  if (hoursOffline > 24) {
+    tracker.status = 'offline';
+    tracker.melding = `Al ${Math.round(hoursOffline)} uur geen signaal ontvangen. Controleer dekking of of materiaal in berm/sloot ligt.`;
+    return tracker;
+  }
+
+  if (tracker.batterijPct < 20) {
+    tracker.status = 'low_battery';
+    tracker.melding = `Batterij bijna leeg (${tracker.batterijPct}%). Plan vervanging/opladen in tijdens volgende onderhoudsrit.`;
+    return tracker;
+  }
+
+  tracker.status = 'ok';
+  tracker.melding = `Binnen projectzone ${tracker.project} (afstand ${(tracker.afstandKm || 0).toFixed(1)} km).`;
+  return tracker;
+}
+
+function estimateBatteryDays(pct) {
+  return Math.max(1, Math.round((pct / 100) * 365));
+}
 
 const state = {
   search: '',
@@ -551,6 +598,251 @@ document.getElementById('btn-reset').addEventListener('click', () => {
 
 document.getElementById('btn-export').addEventListener('click', exportToCsv);
 
-// Init
-populateOptions();
-renderAll();
+const dataBanner = document.getElementById('data-status-banner');
+const excelFileInput = document.getElementById('excel-file-input');
+
+function showDataBanner(message, isError = false) {
+  dataBanner.textContent = message;
+  dataBanner.classList.toggle('error', isError);
+  dataBanner.classList.remove('hidden');
+}
+
+function parseHistory(rawJson, row) {
+  if (rawJson) {
+    try {
+      const parsed = JSON.parse(rawJson);
+      if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+    } catch {
+      // Negeer ongeldige JSON en val terug op huidige locatie
+    }
+  }
+  return [
+    {
+      tijd: row.laatstBijgewerkt,
+      plaats: row.locatieNaam,
+      lat: Number(row.lat),
+      lon: Number(row.lon)
+    }
+  ];
+}
+
+function loadWorkbookFromArrayBuffer(buffer, sourceLabel) {
+  const wb = XLSX.read(buffer, { type: 'array' });
+
+  const projectsSheet = wb.Sheets['Projecten'];
+  if (projectsSheet) {
+    const projectRows = XLSX.utils.sheet_to_json(projectsSheet);
+    PROJECTS = {};
+    projectRows.forEach((p) => {
+      if (!p.project) return;
+      PROJECTS[p.project] = {
+        plaats: p.plaats || p.project,
+        lat: Number(p.lat),
+        lon: Number(p.lon),
+        radiusKm: Number(p.radiusKm) || 3.0
+      };
+    });
+  }
+
+  const trackersSheetName = wb.Sheets['Trackers'] ? 'Trackers' : wb.SheetNames[0];
+  const rawTrackers = XLSX.utils.sheet_to_json(wb.Sheets[trackersSheetName]);
+  const nowMs = Date.now();
+
+  trackers = rawTrackers.map((r, idx) => {
+    const item = {
+      id: String(r.id || `RM-TRK-${String(idx + 1).padStart(4, '0')}`),
+      devEui: String(r.devEui || ''),
+      materiaal: String(r.materiaal || `Materiaal_${idx + 1}`),
+      type: String(r.type || 'Bord'),
+      project: String(r.project || 'Onbekend'),
+      locatieNaam: String(r.locatieNaam || 'Onbekend'),
+      lat: Number(r.lat),
+      lon: Number(r.lon),
+      laatstBijgewerkt: r.laatstBijgewerkt || new Date(nowMs).toISOString(),
+      batterijPct: Number(r.batterijPct ?? 100),
+      batterijSpanning: Number(r.batterijSpanning ?? 3.6)
+    };
+    item.history = parseHistory(r.historyJson, item);
+    return evaluateTrackerStatus(item, nowMs);
+  });
+
+  if (!trackers.some((t) => t.id === selectedId) && trackers.length > 0) {
+    selectedId = trackers[0].id;
+  }
+
+  state.page = 1;
+  populateOptions();
+  renderAll();
+  showDataBanner(`Bronbestand geladen: ${sourceLabel} (${trackers.length.toLocaleString('nl-NL')} trackers).`);
+}
+
+document.getElementById('btn-import').addEventListener('click', () => {
+  excelFileInput.click();
+});
+
+excelFileInput.addEventListener('change', async (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  try {
+    const buffer = await file.arrayBuffer();
+    loadWorkbookFromArrayBuffer(buffer, file.name);
+  } catch (err) {
+    showDataBanner(`Kon Excel-bestand niet inlezen: ${err.message}`, true);
+  } finally {
+    excelFileInput.value = '';
+  }
+});
+
+async function loadDefaultExcel() {
+  showDataBanner('Excel-bestand (data/trackers.xlsx) wordt geladen...');
+  try {
+    const response = await fetch('data/trackers.xlsx');
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const buffer = await response.arrayBuffer();
+    loadWorkbookFromArrayBuffer(buffer, 'data/trackers.xlsx');
+  } catch (err) {
+    showDataBanner(
+      'Kon data/trackers.xlsx niet automatisch laden (open via http://localhost:8080 of kies het bestand handmatig via "📂 Laad Excel (.xlsx)").',
+      true
+    );
+  }
+}
+
+// Gratis Server-Side SSO + TOTP (alleen 0683143242 toegestaan)
+const loginScreen = document.getElementById('login-screen');
+const appShell = document.getElementById('app-shell');
+const loginPhoneForm = document.getElementById('login-phone-form');
+const loginOtpForm = document.getElementById('login-otp-form');
+const loginPhoneInput = document.getElementById('login-phone');
+const loginOtpInput = document.getElementById('login-otp');
+const loginError = document.getElementById('login-error');
+const loginSmsToast = document.getElementById('login-sms-toast');
+const qrSetupBox = document.getElementById('qr-setup-box');
+const loginQrImg = document.getElementById('login-qr-img');
+const loginQrSecret = document.getElementById('login-qr-secret');
+const userBadge = document.getElementById('user-badge');
+
+let activePhone = '';
+let dataLoaded = false;
+
+function showLoginError(msg) {
+  loginError.textContent = msg;
+  loginError.classList.remove('hidden');
+}
+
+function clearLoginMessages() {
+  loginError.classList.add('hidden');
+  loginSmsToast.classList.add('hidden');
+}
+
+function enterDashboard(phone) {
+  userBadge.textContent = `📱 ${phone}`;
+  loginScreen.classList.add('hidden');
+  appShell.classList.remove('hidden');
+  setTimeout(() => map.invalidateSize(), 50);
+
+  if (!dataLoaded) {
+    dataLoaded = true;
+    loadDefaultExcel();
+  }
+}
+
+  async function startAuth(showQr = false) {
+    clearLoginMessages();
+    try {
+      const res = await fetch('/api/auth/start', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ phone: activePhone || loginPhoneInput.value, showQr })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        showLoginError(data.error || 'Inloggen geweigerd.');
+        return;
+      }
+
+        activePhone = data.phone;
+        loginPhoneForm.classList.add('hidden');
+        loginOtpForm.classList.remove('hidden');
+
+        if (data.qrDataUrl) {
+          loginQrImg.src = data.qrDataUrl;
+          loginQrSecret.textContent = data.manualSecret || '';
+          qrSetupBox.classList.remove('hidden');
+        } else {
+          qrSetupBox.classList.add('hidden');
+          loginSmsToast.textContent = `Voer de 6-cijferige code in uit je Authenticator-app voor ${data.phone}.`;
+          loginSmsToast.classList.remove('hidden');
+        }
+
+        loginOtpInput.value = '';
+        loginOtpInput.focus();
+      } catch {
+        showLoginError('Kan geen verbinding maken met de authenticatieserver.');
+      }
+    }
+
+    loginPhoneForm.addEventListener('submit', (e) => {
+      e.preventDefault();
+      activePhone = loginPhoneInput.value;
+      startAuth(false);
+    });
+
+      document.getElementById('login-show-qr').addEventListener('click', () => {
+        startAuth(true);
+      });
+
+      loginOtpForm.addEventListener('submit', async (e) => {
+        e.preventDefault();
+        loginError.classList.add('hidden');
+          try {
+            const res = await fetch('/api/auth/verify', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ phone: activePhone, code: loginOtpInput.value.trim() })
+            });
+            const data = await res.json();
+            if (!res.ok || !data.ok) {
+              showLoginError(data.error || 'Ongeldige code.');
+              return;
+            }
+            enterDashboard(data.phone);
+          } catch {
+            showLoginError('Verificatie mislukt door verbindingsfout.');
+          }
+        });
+
+      document.getElementById('login-back').addEventListener('click', () => {
+        clearLoginMessages();
+        activePhone = '';
+        qrSetupBox.classList.add('hidden');
+        loginOtpForm.classList.add('hidden');
+        loginPhoneForm.classList.remove('hidden');
+      });
+
+        document.getElementById('btn-logout').addEventListener('click', async () => {
+          await fetch('/api/auth/logout', { method: 'POST' });
+          activePhone = '';
+          clearLoginMessages();
+          qrSetupBox.classList.add('hidden');
+          loginOtpForm.classList.add('hidden');
+          loginPhoneForm.classList.remove('hidden');
+          loginPhoneInput.value = '';
+          appShell.classList.add('hidden');
+          loginScreen.classList.remove('hidden');
+        });
+
+        // Init: controleer bestaande server-sessie
+        (async function checkSession() {
+          try {
+            const res = await fetch('/api/me');
+            if (res.ok) {
+              const data = await res.json();
+              if (data.authenticated) {
+                enterDashboard(data.phone);
+              }
+            }
+          } catch {
+            // Nog niet ingelogd
+          }
+        })();
