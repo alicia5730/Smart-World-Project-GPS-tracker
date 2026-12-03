@@ -1,0 +1,8 @@
+{
+  "mqtt_host": "eu1.cloud.thethings.network",
+  "mqtt_port": 8883,
+  "mqtt_username": "rm-gps@ttn",
+  "excel_path": "RM_GPS_database.xlsx",
+  "sheet_name": "Metingen",
+  "flush_interval_seconds": 5
+}
