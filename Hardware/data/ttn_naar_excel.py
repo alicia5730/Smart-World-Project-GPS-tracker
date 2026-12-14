@@ -235,13 +235,17 @@ def sync_dashboard(conn, dashboard_path, *, reset_demo=False, backup_dir=None):
                 values = {}
             values.update({
                 "locatieNaam": "Beweging gedetecteerd (TTN)" if latest[4] == "beweging" else "GPS via TTN",
-                "lat": location[2] if location else None,
-                "lon": location[3] if location else None,
                 "laatstBijgewerkt": latest[0],
                 "batterijPct": None,  # ADC-spanning is GEEN betrouwbaar percentage
                 "batterijSpanning": battery,
-                "historyJson": json.dumps(history, ensure_ascii=False, separators=(",", ":")),
             })
+            # Zonder geldige GPS nooit een bestaande positie of historie wissen.
+            if location is not None:
+                values.update({
+                    "lat": location[2],
+                    "lon": location[3],
+                    "historyJson": json.dumps(history, ensure_ascii=False, separators=(",", ":")),
+                })
             for field, value in values.items():
                 col_idx = headers.index(field) + 1
                 cell = ws.cell(row_idx, col_idx)
