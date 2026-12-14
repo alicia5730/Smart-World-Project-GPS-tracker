@@ -176,8 +176,9 @@ def sync_dashboard(conn, dashboard_path, *, reset_demo=False, backup_dir=None):
     """
     from openpyxl import load_workbook
     path = Path(dashboard_path)
-    if path.with_name("~$" + path.name).exists():
-        raise PermissionError("Sluit trackers.xlsx in Excel voordat Python hem bijwerkt")
+    excel_locked = path.with_name("~$" + path.name).exists()
+    if excel_locked:
+        LOG.warning("trackers.xlsx staat open: live JSON blijft werken; Excel later opnieuw bijwerken")
     wb = load_workbook(path) if path.exists() else _make_dashboard(path)
     try:
         if "Trackers" not in wb or "Projecten" not in wb:
@@ -249,7 +250,10 @@ def sync_dashboard(conn, dashboard_path, *, reset_demo=False, backup_dir=None):
                     cell.value = value
                     changed = True
         if changed or not path.exists():
-            _save_workbook_atomic(wb, path)
+            if not excel_locked:
+                _save_workbook_atomic(wb, path)
+            else:
+                LOG.warning("Excel-export uitgesteld, maar live websitegegevens worden gepubliceerd")
         # Browser kan de wijziging via SSE krijgen zonder Excel te downloaden.
         # Het JSON-bestand is alleen beschikbaar via de ingelogde /api/trackers.
         snapshot_path = path.with_name("live-trackers.json")
@@ -489,12 +493,16 @@ def main():
         client.on_message = on_message
         client.connect_async(config["mqtt_host"], int(config.get("mqtt_port", 8883)), 60)
         client.loop_start()
-        LOG.info("Ontvanger gestart: TTN -> SQLite -> dashboard trackers.xlsx; Ctrl+C om te stoppen")
+        LOG.info("Ontvanger gestart: TTN -> SQLite -> live API + trackers.xlsx; Ctrl+C om te stoppen")
+        last_reconcile = time.monotonic()
         while True:
             try:
-                if drain_pending():
+                new_events = drain_pending()
+                if new_events or time.monotonic() - last_reconcile >= 60:
                     count, changed = sync_dashboard(conn, dashboard_path)
-                    LOG.info("Dashboard bijgewerkt (trackers=%d, gewijzigd=%s)", count, changed)
+                    last_reconcile = time.monotonic()
+                    if new_events or changed:
+                        LOG.info("Live dashboard bijgewerkt (trackers=%d, gewijzigd=%s)", count, changed)
             except (OSError, sqlite3.Error, ValueError, PermissionError):
                 LOG.exception("Opslag/synchronisatie mislukt; volgende poging volgt")
             time.sleep(max(1, float(config.get("flush_interval_seconds", 5))))
