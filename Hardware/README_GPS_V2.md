@@ -12,12 +12,40 @@ Heltec Wireless Tracker V1.1 + DFRobot LIS2DW12 -> LoRaWAN EU868/OTAA ->
 The Things Stack (TTN) -> Python MQTT-ontvanger -> SQLite gps_tracking.db ->
 atomische JSON-snapshot -> ingelogde Node.js API -> SSE -> bestaand dashboard.
 
-Daarnaast actualiseert Python de bestaande dashboard-demo/data/trackers.xlsx
-met dezelfde twaalf kolommen. De website leest voor LIVE-gegevens nu JSON
+Daarnaast actualiseert Python **op een aparte achtergrondthread** de bestaande
+dashboard-demo/data/trackers.xlsx met dezelfde twaalf kolommen. **Deze Excel-export
+blokkeert een nieuwe live-melding niet meer**. De Python MQTT-callback bewaart de
+ontvangen uplink duurzaam en wekt direct de SQLite-verwerker, zonder de vroegere
+wachttijd van vijf seconden. De Node SSE-server stuurt vervolgens het signaal
+naar de browser (bestandscontrole circa één seconde). De website leest voor LIVE-gegevens nu JSON
 in plaats van de hele Excel-werkmap bij iedere wijziging. Alleen de betreffende
 kaartmarker wordt verplaatst; de pagina wordt niet opnieuw geladen.
 Bij een tijdelijke verbroken SSE-verbinding probeert de browser reconnect;
 er is ook een stille synchronisatie iedere minuut.
+
+## Vertragingen onderzoeken
+De Serial Monitor meldt wanneer de sensor een beweging ontdekt en wanneer
+LoRaWAN.send() wordt aangevraagd:
+- DIAGNOSE BEWEGING -> RADIO-AANVRAAG: ... ms
+- TTN VERZENDAANVRAAG: ... (GEEN bewijs dat gateway het ontving)
+
+De Python-console geeft per MQTT-bericht:
+- TTN ontvangen: ...; TTN->Python=...s
+- LIVE JSON bijgewerkt: ... (geen Excel-herlezing)
+- TTN -> LIVE verwerkt: ...
+
+Deze tijdstippen meten verschillende stappen:
+- Arduino detectie -> LoRaWAN-aanvraag: lokale firmware en mogelijke join;
+- aanvraag -> TTN Live data: radio en netwerk; kan vertragen door EU868 dutycycle,
+  spreading factor, gateways, join en dekking; verzending is niet gegarandeerd;
+- TTN received_at -> Python: MQTT transport, via aparte Python-regel;
+- Python callback -> LIVE JSON: SQLite en bestands-snapshot, direct aangestuurd;
+- LIVE JSON -> browser: SSE (normaal rond één seconde plus netwerk).
+
+Zonder gesynchroniseerde klok is de Arduino-naar-TTN-tijd niet uit
+losse millis()- en pc-kloktijden te reconstrueren. Vergelijk met de
+TTN Live data received_at en test buiten met beide antennes aangesloten.
+
 
 **Demo-trackerregels worden nooit in de live-API getoond.** Alleen DevEUI's
 waarvan daadwerkelijk TTN-metingen in SQLite staan, verschijnen. Een echte
