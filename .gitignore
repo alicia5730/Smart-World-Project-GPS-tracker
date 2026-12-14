@@ -218,3 +218,11 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# RM GPS TTN credentials and locally generated telemetry
+Hardware/sketch_nov10a/RM_GPS_TTN/keys.h
+Hardware/data/gps_tracking.db*
+Hardware/data/wachtrij/
+Hardware/data/afgekeurd/
+Hardware/data/backups/
+Hardware/data/*.log
