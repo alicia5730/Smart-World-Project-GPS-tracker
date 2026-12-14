@@ -293,6 +293,7 @@ void loop() {
         }
       }
       uint8_t reason=reasonToSend;
+      const bool initialMotionAlert = movementPending;
       if(!buildFrame(reason)) { Serial.println("Payload-encode mislukt"); delay(1000); break; }
       // Heltec send() is non-blocking; 'verzendaanvraag' != ontvangen bij TTN.
       LoRaWAN.send();
@@ -304,8 +305,10 @@ void loop() {
       periodicDue=false;
       if(reason==2) movementPending=false;
       // GPS-follow-up uitsluitend na een werkelijk nieuwe fix na beweging.
-      if(reason==2 && gpsFresh() &&
-         lastValidGpsAt>=gpsFollowupAfter) gpsFollowupPending=false;
+      // Direct motion alert is NIET hetzelfde als de latere eindpositie.
+      // Een nieuwe GPS-follow-up is pas voltooid na stilstand.
+      if(reason==2 && !initialMotionAlert && !motionActive && gpsFresh() &&
+         lastValidGpsAt>=lastMotionAt) gpsFollowupPending=false;
       if(reason!=2 && gpsFresh() && lastValidGpsAt>=gpsFollowupAfter)
         gpsFollowupPending=false;
       reasonToSend=1;
@@ -322,8 +325,8 @@ void loop() {
       if(USB_TESTMODUS) {
         Mcu.timerhandler();
         Radio.IrqProcess();
-        bool followupReady=gpsFollowupPending && gpsFresh() &&
-          (lastValidGpsAt>=gpsFollowupAfter) &&
+        bool followupReady=gpsFollowupPending && !motionActive && gpsFresh() &&
+          (lastValidGpsAt>=lastMotionAt) &&
           hasSentAny && uint32_t(now-lastSendAt)>=FOLLOWUP_MIN_GAP;
         if(joined() && (movementPending || followupReady)) {
           requestImmediateSend(2);
