@@ -9,6 +9,18 @@ const ALLOWED_PHONE = '0683143242';
 const CONFIG_PATH = path.join(__dirname, '.auth-config.json');
 const SESSION_COOKIE = 'rm_sso_session';
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000; // 8 uur
+const LIVE_DATA_PATH = path.join(__dirname, "data", "live-trackers.json");
+const sseClients = new Set();
+
+// Bij een atomische JSON-snapshotvervanging krijgen open dashboards direct een hint.
+// De browser haalt vervolgens alleen JSON op; pagina/kaart blijven intact.
+fs.watchFile(LIVE_DATA_PATH, { interval: 1000 }, (now, before) => {
+  if (now.mtimeMs === before.mtimeMs && now.size === before.size) return;
+  for (const response of sseClients) {
+    try { response.write('event: trackers\\ndata: {}\\n\\n'.replace(/\\n/g, '\n')); }
+    catch (_) { sseClients.delete(response); }
+  }
+});
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -269,18 +281,55 @@ const server = http.createServer(async (req, res) => {
     );
   }
 
-  // Bescherm het Excel-databestand achter de SSO-sessie
-  if (urlPath === '/data/trackers.xlsx') {
-    const session = parseSessionFromReq(req);
-    if (!session) {
-      return sendJson(res, 401, { error: 'Inloggen vereist om trackerdata te openen.' });
-    }
+  // Geauthenticeerde JSON API: geen externe Excel-download nodig voor live-updates.
+  if (urlPath === '/api/trackers' && req.method === 'GET') {
+    if (!parseSessionFromReq(req)) return sendJson(res, 401, { error: 'Inloggen vereist' });
+    return fs.readFile(LIVE_DATA_PATH, (err, payload) => {
+      if (err) {
+        if (err.code === 'ENOENT') return sendJson(res, 200, { version: 1, trackers: [] });
+        return sendJson(res, 503, { error: 'Livegegevens tijdelijk onbeschikbaar' });
+      }
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff'
+      });
+      return res.end(payload);
+    });
+  }
+
+  // Server-Sent Events: meld wijzigingen, zonder HTML, tabel of kaart te herladen.
+  if (urlPath === '/api/live' && req.method === 'GET') {
+    if (!parseSessionFromReq(req)) return sendJson(res, 401, { error: 'Inloggen vereist' });
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      'Connection': 'keep-alive',
+      'X-Accel-Buffering': 'no'
+    });
+    res.write('retry: 3000\\n\\n'.replace(/\\n/g, '\n'));
+    sseClients.add(res);
+    const ping = setInterval(() => {
+      if (!res.destroyed) res.write(': keepalive\\n\\n'.replace(/\\n/g, '\n'));
+    }, 25000);
+    req.on('close', () => { clearInterval(ping); sseClients.delete(res); });
+    return;
+  }
+
+  // Gevoelige trackerdata alleen achter een ingelogde sessie beschikbaar.
+  if (urlPath.startsWith('/data/') && !parseSessionFromReq(req)) {
+    return sendJson(res, 401, { error: 'Inloggen vereist' });
+  }
+  // Het ruwe live JSON-bestand is alleen via de API te openen.
+  if (urlPath === '/data/live-trackers.json') {
+    return sendJson(res, 403, { error: 'Gebruik /api/trackers' });
   }
 
   // Statische bestanden serveren
   const safePath = urlPath === '/' ? '/index.html' : urlPath;
   const filePath = path.normalize(path.join(__dirname, safePath));
-  if (!filePath.startsWith(__dirname) || filePath.endsWith('.auth-config.json')) {
+  if ((filePath !== __dirname && !filePath.startsWith(__dirname + path.sep)) ||
+      filePath.endsWith('.auth-config.json') || filePath.includes(path.sep + '.git' + path.sep)) {
     res.writeHead(403);
     return res.end('Forbidden');
   }
