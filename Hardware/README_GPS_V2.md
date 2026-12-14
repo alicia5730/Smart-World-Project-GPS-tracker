@@ -1,61 +1,142 @@
-# RM-GPS v2: installatie en grenzen
+# RM-GPS v2 — firmware, TTN, SQLite en live dashboard
 
-Branch: fix/gps-motion-ttn-pipeline. Scope: Heltec Wireless Tracker V1.1 + LIS2DW12; TTN MQTT; SQLite-gegevensopslag; compatibele Excel voor het bestaande dashboard. GEEN dashboard-demo-bestanden gewijzigd.
+**Branch:** fix/gps-motion-ttn-pipeline | **Pull request:** #46 (draft)
 
-## Beweging, GPS en verzending
-- Beweging bij actieve Heltec: meteen een v2-uplink aanvragen op FPort 2 (18 bytes). De GPS-fix hoeft daarvoor niet beschikbaar te zijn.
-- Stilstand: een gepland GPS-rapport iedere 12 uur; na OTAA join ook een initieel rapport.
-- Na bewegingsbericht zonder verse GPS-fix: een extra GPS-follow-up zodra een fix NA de beweging beschikbaar is, met minimaal 3 minuten tussen aanvragen.
-- EU868 dutycycle, TTN-netwerkdekking en LoRaMAC kunnen daadwerkelijke verzending vertragen. Een Serial Monitor-regel bewijst geen TTN-ontvangst.
-- USB_TESTMODUS=true: sensor pollt continu; voor testen op USB. USB_TESTMODUS=false heeft geen bewegingsdetectie tijdens diepe slaap. Voor batterijgebruik is LIS2DW12 INT1 naar ESP32-wake-pin plus apart ontwerp nodig.
-- Sensor: 3V3, GND, SDA=GPIO4, SCL=GPIO5; detecteert I2C-adres 0x18 of 0x19. GNSS antenne EN LoRa 868 MHz antenne moeten aangesloten zijn.
-- Batterij: ongekalibreerde spanning, GEEN betrouwbaar percentage of restduur. Test met multimeter en echte batterij.
+De bestaande dashboardvormgeving blijft 100% behouden: er zijn geen wijzigingen
+in styles.css en de HTML-structuur blijft hetzelfde. Functioneel zijn
+server.js en app.js aangesloten op live-data.js.
 
-## Zeer belangrijk: TTN sleutels veiligstellen
-De eerdere openbare GitHub-geschiedenis bevatte een echte TTN AppKey. Deze is uit de branch verwijderd, maar niet uit de Git-geschiedenis. VERNIEUW de AppKey in TTN en werk de lokale keys.h bij. Verander GEEN sleutels in een openbaar commit en publiceer geen log met de AppKey.
-Maak eerst een kopie van je huidige lokale keys.h buiten de repository. Schakelen naar deze branch verwijdert het getrackte keys.h-bestand uit de checkout. Kopieer keys.example.h naar keys.h, vul je nieuwste DevEUI, JoinEUI en geroteerde AppKey in. De nieuwe .gitignore negeert keys.h.
-Ook de bestaande getrackte dashboard-authenticatiegeheimen moeten apart worden geroteerd; wegens jouw verzoek zijn dashboardbestanden op deze branch niet gewijzigd.
+## Hoe de gegevens stromen
 
-## Installatie
-Arduino IDE: Heltec Wireless Tracker V1.1; LoRaWAN regio EU868; DevEUI CUSTOM. Gebruik alleen de ene RM_GPS_TTN.ino in zijn map met rm_payload_v2.h en lokale keys.h. Serial Monitor 115200 baud. Upload en hardwaretest vereist.
+Heltec Wireless Tracker V1.1 + DFRobot LIS2DW12 -> LoRaWAN EU868/OTAA ->
+The Things Stack (TTN) -> Python MQTT-ontvanger -> SQLite gps_tracking.db ->
+atomische JSON-snapshot -> ingelogde Node.js API -> SSE -> bestaand dashboard.
 
-PowerShell vanaf repositoryroot:
+Daarnaast actualiseert Python de bestaande dashboard-demo/data/trackers.xlsx
+met dezelfde twaalf kolommen. De website leest voor LIVE-gegevens nu JSON
+in plaats van de hele Excel-werkmap bij iedere wijziging. Alleen de betreffende
+kaartmarker wordt verplaatst; de pagina wordt niet opnieuw geladen.
+Bij een tijdelijke verbroken SSE-verbinding probeert de browser reconnect;
+er is ook een stille synchronisatie iedere minuut.
+
+**Demo-trackerregels worden nooit in de live-API getoond.** Alleen DevEUI's
+waarvan daadwerkelijk TTN-metingen in SQLite staan, verschijnen. Een echte
+tracker zonder eerste GPS-fix kan in de tabel staan, maar nog niet op de kaart.
+
+Het dashboard onderscheidt:
+- Laatste TTN-contact (beweging mag zonder GPS-fix);
+- Laatste geldige GPS-locatie en GPS-tijd (niet overschrijven met 0,0);
+- Benaderd adres van een geldige GPS-locatie (PDOK Locatieserver; GPS-positie
+  wordt aan PDOK verzonden bij het tonen van de geselecteerde tracker);
+- Batterijspanning (ongekalibreerd); GEEN verzonnen batterijpercentage.
+
+## EERST: geheimen veiligstellen
+
+1. Bewaar bestaande lokale keys.h en .auth-config.json buiten de checkout.
+2. De oudere openbare Git-geschiedenis bevatte TTN AppKey en TOTP-/sessiegeheimen.
+   De branch verwijdert getrackte geheimen maar Git-geschiedenis blijft publiek.
+   **Roteer TTN AppKey** in de TTN-console, update daarna je lokale keys.h.
+3. Het dashboard-authenticatiebestand .auth-config.json is uit Git verwijderd
+   en via .gitignore uitgesloten. **Verwijder/roteer de oude lokaal**; de server
+   maakt bij eerste start een nieuwe secret. Je moet Google/Microsoft
+   Authenticator dan opnieuw koppelen.
+4. De eerste Authenticator-koppel-QR is alleen beschikbaar via localhost
+   zolang de app nog niet gekoppeld is. Later kan een anonieme bezoeker
+   geen gekoppelde TOTP-secret via de QR-knop opvragen. De login heeft
+   limieten op foute codes. Node bindt standaard aan 127.0.0.1; openbaar
+   hosten vereist afzonderlijke HTTPS/reverse proxy, netwerk- en
+   gebruikersbeveiliging.
+5. Commit nooit keys.h, .auth-config.json, gps_tracking.db of JSON-snapshots.
+
+## Code lokaal testen
+
+Maak eerst back-ups van je Excelbestanden en lokale sleutels; ga daarna
+vanuit de repositoryroot naar de nieuwe branch:
+
+    git fetch origin
+    git switch --track origin/fix/gps-motion-ttn-pipeline
+
+Plaats vervolgens een nieuwe lokale keys.h in
+Hardware/sketch_nov10a/RM_GPS_TTN/ op basis van keys.example.h.
+
+**Arduino:** kies Heltec Wireless Tracker V1.1, EU868 en DevEUI CUSTOM.
+Zorg voor beide antennes (GPS + LoRa 868 MHz). LIS2DW12 gebruikt
+3V3/GND/SDA=GPIO4/SCL=GPIO5 (I2C 0x18 of 0x19). Upload RM_GPS_TTN.ino,
+open Serial Monitor 115200 baud. Hou alleen 1 .ino in de sketchmap.
+
+**Belangrijk:** USB_TESTMODUS=true detecteert beweging terwijl de Heltec
+wakker is. Voor batterijzuinige bewegingdetectie is LIS2DW12 INT1 naar
+een passende ESP32 wake-pin met apart energiebeheer nodig. Dit prototype
+is niet gevalideerd voor maanden batterijduur.
+
+**Windows PowerShell, Python installeren en migreren**:
 
     cd Hardware\data
     py -m pip install -r requirements.txt
-
-EENMALIGE import van bestaande echte TTN-geschiedenis en verwijderen van DEMO-trackers uit dashboardwerkmap (automatische BACK-UP vóór reset):
-
     py -u .\ttn_naar_excel.py --migrate-excel --reset-demo
 
-Aanvullend eventueel afgekeurde berichten herstellen:
+De eenmalige --reset-demo maakt eerst een backup van trackers.xlsx,
+verwijdert fictieve regels en bewaart de projectlijst.
+--migrate-excel importeert echte eerdere metingen uit
+RM_GPS_database.xlsx; die bestaande werkmap wordt NIET vernietigd.
+
+Eventueel oude afgekeurde berichten herstellen:
 
     py -u .\ttn_naar_excel.py --recover-rejected
 
-Live TTN MQTT ontvanger starten:
+**Python live ontvanger (terminal 1):**
 
     py -u .\ttn_naar_excel.py
 
-Gebruik de interactieve API-key prompt of TTN_API_KEY als omgevingsvariabele. Laat credentials buiten config.json. De ontvanger gebruikt bestaande mqtt_host, mqtt_username en instance_port uit config.json.
+API-key wordt veilig gevraagd of via TTN_API_KEY gelezen.
+Bij beweging zonder GPS-fix komt een event in SQLite. Het laatste
+geldige coördinaat blijft staan. Nieuwe GPS-fix na beweging veroorzaakt
+een aanvul-uplink zodra LoRaWAN dat toelaat.
+Een logregel "TTN VERZENDAANVRAAG" op de Heltec bewijst GEEN
+daadwerkelijk ontvangen uplink; controleer TTN Live data.
 
-SQLite database: Hardware/data/gps_tracking.db. Dit is voortaan de bron van waarheid. De ontvanger schrijft automatisch de bestaande 12 kolommen in dashboard-demo/data/trackers.xlsx. Tabblad Projecten, bekende materiaalnamen en projectkoppelingen blijven intact. Onbekende DevEUI krijgt Niet gekoppeld en Onbekend. Als er nooit geldige GPS is geweest, blijft de gebeurtenis in SQLite en verschijnt er nog geen marker (de bestaande kaart vereist coördinaten). Bij GPS=NEE wordt nooit de oude positie vervangen door 0,0.
-
-Dashboard starten in tweede terminal (niet gewijzigd):
+**Node dashboard (terminal 2):**
 
     cd dashboard-demo
     npm.cmd ci
     npm.cmd start
 
-http://localhost:8080
+Open http://localhost:8080 op dezelfde computer. Koppel de Authenticator
+opnieuw na het vernieuwen van de eerder gelekte secret.
+Stuur geen .auth-config.json, login-cookies of TTN-keys in chats.
 
-BELANGRIJKE GRENZEN: De oorspronkelijke GitHub app.js leest Excel alleen bij paginalaad. Deze branch verandert app.js of server.js niet. Automatische schermverversing en echt vloeiende push-updates zijn zonder UI-wijziging niet gegarandeerd. De backend actualiseert trackers.xlsx automatisch, maar de website moet dat volgens zijn bestaande code opnieuw laden.
-Eveneens kan het originele dashboard een ontbrekend batterijpercentage als 100% tonen: dat is een UI-beperking die onder dit expliciete wijzigingsverbod niet aangepast kan worden.
+De ingelogde endpoints zijn:
+- GET /api/trackers : actuele trackers + projecten als JSON vanuit SQLite-snapshot;
+- GET /api/live : Server-Sent Events bij nieuwe trackerdata.
+Beide vereisen een geldige ingelogde sessie. De snapshot in /data
+wordt niet als publiek statisch bestand aangeboden.
 
-## Testen
+Excel wordt nog bijgewerkt en kan als rapport/export dienen. Wanneer Excel
+geopend is, blijft de JSON-liveketen werken; de Excel-export wordt later
+opnieuw geprobeerd.
+
+## Gedrag en beperkingen
+
+- Bewegingsmelding -> TTN zodra LoRaWAN het toestaat (OTAA, dutycycle en
+  radiodekking beperken de werkelijke snelheid). Geen GPS-wachttijd.
+- Stilstand -> elke 12 uur een gepland rapport, plus een initieel bericht na join.
+- Na verplaatsing -> GPS-follow-up nadat beweging is geëindigd en een nieuwe
+  geldige GPS-fix beschikbaar is, met minimaal 3 min tussen aanvragen.
+- Een onderdak of metaalconstructie kan GNSS blokkeren. Beweging zonder GPS
+  geeft wel nieuw contact, niet een actuele nieuwe positie.
+- GPS-adressen via PDOK zijn BENADERINGEN, niet altijd een huisnummer;
+  lat/lon en GPS-fix-tijd blijven de bron.
+- Dit is een prototype op één computer, niet de bedrijfsarchitectuur voor
+  3000–4000 trackers. Productie vraagt een capaciteitsberekening,
+  beheerd LoRaWAN-netwerk, provisioning, batterij-/wakeontwerp,
+  monitoring, retentie, backup, multi-user API en passende database.
+
+## Automatische tests
 
     py -m unittest discover -s Hardware/tests -p "test_*.py" -v
 
-Test de volledige keten op echte hardware: GPS=NEE beweging -> SQLite event en laatste oude locatie; GPS=JA na verplaatsing -> nieuwe coördinaten; stilstand 12 uur; dubbele uplink -> deduplicatie; uitval -> MQTT reconnect. Python-tests draaien via GitHub Actions.
-
-## Productiegeschiktheid
-Voor 3.000–4.000 trackers is TTN Sandbox NIET de bedrijfsoplossing. Voor productie: betaald/private LoRaWAN-netwerk inclusief gateway- en airtimecapaciteit, provisioning/rotatie, batterijonderzoek, wake-interrupt, kostenmodel, monitoring, back-ups, privacy en multi-user dataopslag. SQLite + compatibele Excel is nu bewust een prototype op één computer, niet de definitieve productiearchitectuur.
+GitHub Actions controleert de Python-pipeline en syntax van
+dashboard-demo/server.js, app.js en live-data.js.
+De firmware moet nog echt worden gecompileerd en getest op de Heltec.
+PR #46 is daarom bewust een **draft**. Niet naar main mergen zonder
+hardwaretest van bewegen -> TTN -> SQLite -> live marker.
