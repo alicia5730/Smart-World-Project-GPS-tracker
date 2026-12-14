@@ -259,9 +259,10 @@ def sync_dashboard(conn, dashboard_path, *, reset_demo=False, backup_dir=None):
         snapshot_path = path.with_name("live-trackers.json")
         if changed or not snapshot_path.exists():
             snapshot = []
+            real_euis = set(euis)  # alleen ECHTE TTN-DevEUI's uit SQLite, nooit demo-rijen
             for row in ws.iter_rows(min_row=2, values_only=True):
                 values = dict(zip(headers, row))
-                if not values.get("devEui"):
+                if str(values.get("devEui") or "").upper().strip() not in real_euis:
                     continue
                 raw_history = values.get("historyJson") or "[]"
                 try:
