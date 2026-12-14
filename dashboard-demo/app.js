@@ -818,7 +818,8 @@ function enterDashboard(phone) {
 
   if (!dataLoaded) {
     dataLoaded = true;
-    loadDefaultExcel();
+    if (window.rmLiveStart) window.rmLiveStart();
+    else loadDefaultExcel();
   }
 }
 
@@ -903,6 +904,7 @@ function enterDashboard(phone) {
           loginOtpForm.classList.add('hidden');
           loginPhoneForm.classList.remove('hidden');
           loginPhoneInput.value = '';
+          if (window.rmLiveStop) window.rmLiveStop();
           appShell.classList.add('hidden');
           loginScreen.classList.remove('hidden');
         });
