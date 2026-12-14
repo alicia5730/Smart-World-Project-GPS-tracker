@@ -62,8 +62,13 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(count, 1)
         from openpyxl import load_workbook
         wb = load_workbook(self.dashboard)
-        self.assertEqual(wb["Trackers"].max_row, 1)
+        self.assertEqual(wb["Trackers"].max_row, 2)
+        self.assertIsNone(wb["Trackers"].cell(2, 7).value)
         wb.close()
+        live = json.loads((self.path / "live-trackers.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(live["trackers"]), 1)
+        self.assertIsNone(live["trackers"][0]["lat"])
+        self.assertEqual(live["trackers"][0]["laatstBijgewerkt"], "2026-12-14T10:01:00Z")
 
     def test_gps_then_motion_retains_last_valid_position(self):
         self.save(event(1))
