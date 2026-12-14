@@ -24,3 +24,8 @@ jobs:
         run: python -m unittest discover -s Hardware/tests -p "test_*.py" -v
       - name: Compile Python
         run: python -m compileall -q Hardware/data
+      - name: Check dashboard JavaScript syntax (no CSS changes)
+        run: |
+          node --check dashboard-demo/server.js
+          node --check dashboard-demo/app.js
+          node --check dashboard-demo/live-data.js
