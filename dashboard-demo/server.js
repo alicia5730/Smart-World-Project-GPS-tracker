@@ -5,6 +5,7 @@ const crypto = require('crypto');
 const QRCode = require('qrcode');
 
 const PORT = process.env.PORT || 8080;
+const HOST = process.env.HOST || '127.0.0.1'; // bind lokaal; externe hosting vereist HTTPS
 const ALLOWED_PHONE = '0683143242';
 const CONFIG_PATH = path.join(__dirname, '.auth-config.json');
 const SESSION_COOKIE = 'rm_sso_session';
@@ -122,6 +123,26 @@ function saveAuthConfig(config) {
 }
 
 let authConfig = loadOrCreateAuthConfig();
+const otpFailures = new Map();
+
+function isLoopback(req) {
+  return ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
+}
+function otpBlocked(req) {
+  const ip = req.socket.remoteAddress || 'unknown';
+  const attempts = (otpFailures.get(ip) || []).filter(t => Date.now() - t < 15 * 60 * 1000);
+  otpFailures.set(ip, attempts);
+  return attempts.length >= 8;
+}
+function otpFailed(req) {
+  const ip = req.socket.remoteAddress || 'unknown';
+  const attempts = (otpFailures.get(ip) || []).filter(t => Date.now() - t < 15 * 60 * 1000);
+  attempts.push(Date.now());
+  otpFailures.set(ip, attempts);
+}
+function otpSucceeded(req) {
+  otpFailures.delete(req.socket.remoteAddress || 'unknown');
+}
 
 function normalizeDutchPhone(raw) {
   let digits = String(raw || '').replace(/[\s\-().]/g, '');
@@ -222,8 +243,13 @@ const server = http.createServer(async (req, res) => {
         });
       }
 
+      // De QR-secret mag nooit opnieuw via een onbeveiligde publieke API uitlekken.
+      // Eerste koppeling alleen vanuit de browser op dezelfde computer.
+      if (!authConfig.isPaired && !isLoopback(req)) {
+        return sendJson(res, 403, { ok: false, error: 'Eerste Authenticator-koppeling kan alleen via localhost.' });
+      }
       const otpauthUrl = `otpauth://totp/RM%20Verkeerstechniek:${ALLOWED_PHONE}?secret=${authConfig.totpSecret}&issuer=RM%20Verkeerstechniek`;
-      const needsSetup = !authConfig.isPaired || Boolean(showQr);
+      const needsSetup = !authConfig.isPaired && isLoopback(req);
       const qrDataUrl = needsSetup ? await QRCode.toDataURL(otpauthUrl, { width: 200, margin: 1 }) : null;
 
       return sendJson(res, 200, {
@@ -244,12 +270,17 @@ const server = http.createServer(async (req, res) => {
       if (normalizeDutchPhone(phone) !== ALLOWED_PHONE) {
         return sendJson(res, 403, { ok: false, error: 'Niet geautoriseerd telefoonnummer.' });
       }
+      if (otpBlocked(req)) {
+        return sendJson(res, 429, { ok: false, error: 'Te veel pogingen. Probeer over 15 minuten opnieuw.' });
+      }
       if (!verifyTotp(authConfig.totpSecret, code)) {
+        otpFailed(req);
         return sendJson(res, 401, {
           ok: false,
           error: 'Ongeldige 6-cijferige code. Controleer je Authenticator-app.'
         });
       }
+      otpSucceeded(req);
 
       if (!authConfig.isPaired) {
         authConfig.isPaired = true;
@@ -345,6 +376,6 @@ const server = http.createServer(async (req, res) => {
   });
 });
 
-server.listen(PORT, () => {
-  console.log(`RM Verkeerstechniek Dashboard + gratis TOTP SSO draait op http://localhost:${PORT}`);
+server.listen(PORT, HOST, () => {
+  console.log(`RM Verkeerstechniek Dashboard + gratis TOTP SSO draait op http://${HOST}:${PORT}`);
 });
