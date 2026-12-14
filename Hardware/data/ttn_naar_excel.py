@@ -218,6 +218,12 @@ def sync_dashboard(conn, dashboard_path, *, reset_demo=False, backup_dir=None):
                 for e in reversed([e for e in events if e[1] and e[2] is not None and e[3] is not None][:100])
             ]
             row_idx = lookup.get(eui)
+            # Het ongewijzigde dashboard kan geen marker tekenen zonder GPS.
+            # Bewaar GPS-loze events wel in SQLite, maar maak pas een nieuwe
+            # dashboardrij zodra er een eerste geldige locatie beschikbaar is.
+            if row_idx is None and location is None:
+                LOG.info("Tracker %s heeft nog geen GPS-fix; event bewaard in SQLite", eui)
+                continue
             if row_idx is None:
                 row_idx = ws.max_row + 1
                 lookup[eui] = row_idx
