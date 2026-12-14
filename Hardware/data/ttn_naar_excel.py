@@ -283,7 +283,21 @@ def sync_dashboard(conn, dashboard_path, *, reset_demo=False, backup_dir=None):
                     "batterijSpanning": values["batterijSpanning"],
                     "history": history,
                 })
-            publish_snapshot(snapshot_path, {"version": 1, "trackers": snapshot})
+            project_sheet = wb["Projecten"]
+            ph = [cell.value for cell in project_sheet[1]]
+            projects = []
+            for row in project_sheet.iter_rows(min_row=2, values_only=True):
+                values = dict(zip(ph, row))
+                if not values.get("project"):
+                    continue
+                projects.append({
+                    "project": str(values["project"]),
+                    "plaats": str(values.get("plaats") or values["project"]),
+                    "lat": float(values["lat"]) if type(values.get("lat")) in (int, float) else None,
+                    "lon": float(values["lon"]) if type(values.get("lon")) in (int, float) else None,
+                    "radiusKm": float(values["radiusKm"]) if type(values.get("radiusKm")) in (int, float) else 3.0,
+                })
+            publish_snapshot(snapshot_path, {"version": 1, "projects": projects, "trackers": snapshot})
         return len(euis), changed
     finally:
         wb.close()
