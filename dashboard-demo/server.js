@@ -29,6 +29,8 @@ const MIME_TYPES = {
   '.js': 'application/javascript; charset=utf-8',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
   '.svg': 'image/svg+xml',
   '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   '.json': 'application/json; charset=utf-8'
@@ -223,7 +225,9 @@ function readJsonBody(req) {
 }
 
 const server = http.createServer(async (req, res) => {
-  const urlPath = (req.url || '/').split('?')[0];
+  let urlPath;
+  try { urlPath = decodeURIComponent((req.url || '/').split('?')[0]); }
+  catch (_) { return sendJson(res, 400, { error: 'Ongeldige URL' }); }
 
   // API endpoints
   if (urlPath === '/api/me' && req.method === 'GET') {
@@ -356,6 +360,14 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 403, { error: 'Gebruik /api/trackers' });
   }
 
+  // Alleen noodzakelijke dashboardsources serveren. Geen node_modules,
+  // authenticatiebestanden, back-ups, interne data of andere lokale bestanden.
+  const allowedPage = new Set(['/', '/index.html', '/styles.css', '/app.js', '/live-data.js', '/favicon.ico']);
+  const allowedAsset = urlPath.startsWith('/assets/') && /\\.(?:svg|png|jpe?g|webp)$/i.test(urlPath);
+  const allowedExcel = urlPath === '/data/trackers.xlsx';
+  if (!allowedPage.has(urlPath) && !allowedAsset && !allowedExcel) {
+    return sendJson(res, 404, { error: 'Niet gevonden' });
+  }
   // Statische bestanden serveren
   const safePath = urlPath === '/' ? '/index.html' : urlPath;
   const filePath = path.normalize(path.join(__dirname, safePath));
