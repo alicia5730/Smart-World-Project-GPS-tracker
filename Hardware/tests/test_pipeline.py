@@ -11,7 +11,8 @@ from pathlib import Path
 SOURCE = Path(__file__).resolve().parents[1] / "data"
 sys.path.insert(0, str(SOURCE))
 from rm_payload import decode_raw_rm_payload
-from ttn_naar_excel import connect_db, parse_uplink, save_event, sync_dashboard
+from ttn_naar_excel import (connect_db, parse_uplink, save_event,
+                            sync_dashboard, publish_realtime_snapshot)
 
 EUI = "70B3D57ED007A1FB"
 
@@ -98,6 +99,33 @@ class PipelineTests(unittest.TestCase):
         self.assertAlmostEqual(wb["Trackers"].cell(2, 7).value, 52.5)
         self.assertAlmostEqual(wb["Trackers"].cell(2, 8).value, 4.8)
         wb.close()
+
+    def test_live_snapshot_is_instant_and_does_not_open_excel(self):
+        self.save(event(1))
+        sync_dashboard(self.conn, self.dashboard)
+        # Exporteer expres niet opnieuw: JSON moet tóch meteen muteren.
+        self.save(event(2, gps=False, motion=True))
+        self.dashboard.unlink()
+        count = publish_realtime_snapshot(self.conn, self.dashboard)
+        self.assertEqual(count, 1)
+        data = json.loads((self.path / "live-trackers.json").read_text(encoding="utf-8"))
+        self.assertEqual(data["trackers"][0]["laatstBijgewerkt"], "2026-12-14T10:02:00Z")
+        self.assertEqual(data["trackers"][0]["lat"], 52.37542)
+        self.assertEqual(data["trackers"][0]["lon"], 5.24981)
+        self.assertEqual(data["trackers"][0]["locatieNaam"], "Beweging gedetecteerd (TTN)")
+        self.assertEqual(len(data["trackers"][0]["history"]), 1)
+
+    def test_live_gps_fix_updates_without_workbook(self):
+        self.save(event(1, gps=False, motion=True))
+        sync_dashboard(self.conn, self.dashboard)
+        self.save(event(2, gps=True, motion=False, lat=52.55001, lon=4.85002))
+        publish_realtime_snapshot(self.conn, self.dashboard)
+        data = json.loads((self.path / "live-trackers.json").read_text(encoding="utf-8"))
+        tracker = data["trackers"][0]
+        self.assertEqual(tracker["lat"], 52.55001)
+        self.assertEqual(tracker["lon"], 4.85002)
+        self.assertEqual(len(tracker["history"]), 1)
+        self.assertTrue(tracker["laatsteGpsFix"])
 
     def test_duplicate_uplink_is_ignored(self):
         self.assertTrue(self.save(event(1)))
