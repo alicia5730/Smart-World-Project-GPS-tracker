@@ -6,7 +6,7 @@ const QRCode = require('qrcode');
 
 const PORT = process.env.PORT || 8080;
 const HOST = process.env.HOST || '127.0.0.1'; // bind lokaal; externe hosting vereist HTTPS
-const ALLOWED_PHONE = '0683143242';
+const ALLOWED_PHONE = '0621264468';
 const CONFIG_PATH = path.join(__dirname, '.auth-config.json');
 const SESSION_COOKIE = 'rm_sso_session';
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000; // 8 uur
