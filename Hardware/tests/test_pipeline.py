@@ -103,7 +103,7 @@ class PipelineTests(unittest.TestCase):
         msg = event(1)
         with self.assertRaises(ValueError):
             decode_raw_rm_payload(msg["uplink_message"]["frm_payload"], 3)
-        broken = base64.b64encode(b"\x02" * 18).decode()
+        broken = base64.b64encode(b"\x07" + b"\x00" * 17).decode()
         with self.assertRaises(ValueError):
             decode_raw_rm_payload(broken, 2)
 
