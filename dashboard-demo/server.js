@@ -5,7 +5,7 @@ const crypto = require('crypto');
 const QRCode = require('qrcode');
 
 const PORT = process.env.PORT || 8080;
-const ALLOWED_PHONE = '0683143242';
+const ALLOWED_PHONE = '0621264468';
 const CONFIG_PATH = path.join(__dirname, '.auth-config.json');
 const SESSION_COOKIE = 'rm_sso_session';
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000; // 8 uur

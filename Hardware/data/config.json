@@ -2,6 +2,7 @@
   "mqtt_host": "eu1.cloud.thethings.network",
   "mqtt_port": 8883,
   "mqtt_username": "rm-gps@ttn",
+  "mqtt_password": "NNSXS.W5RJH4LZYIG77OTCHG57JG2MQSJL2CUXG57J3QY.YHDBY3RB7COWOWA3OFKP6BCUQORJEAB6Y6S27IC25XZQ76ZBQIXA",
   "excel_path": "RM_GPS_database.xlsx",
   "sheet_name": "Metingen",
   "flush_interval_seconds": 5
