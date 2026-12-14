@@ -226,3 +226,7 @@ Hardware/data/wachtrij/
 Hardware/data/afgekeurd/
 Hardware/data/backups/
 Hardware/data/*.log
+
+# Live dashboard data and authentication secrets
+dashboard-demo/.auth-config.json
+dashboard-demo/data/live-trackers.json
