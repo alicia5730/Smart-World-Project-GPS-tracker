@@ -55,7 +55,7 @@ bool periodicDue = false;
 bool lastFixState = false;
 uint8_t reasonToSend = 3, moveSamples = 0, sensorFailures = 0;
 int16_t oldX=0, oldY=0, oldZ=0;
-uint32_t lastMotionAt=0, lastSampleAt=0, lastRecoveryAt=0;
+uint32_t lastMotionAt=0, movementDetectedAt=0, lastSampleAt=0, lastRecoveryAt=0;
 uint32_t lastSendAt=0, lastValidGpsAt=0, gpsFollowupAfter=0;
 uint32_t gpsWaitAt=0, lastNoticeAt=0, lastFixNoticeAt=0;
 uint32_t lastSensorEventLogAt=0;
@@ -144,6 +144,7 @@ void checkMovement() {
         if(++moveSamples>=2) {
           motionActive=true;
           movementPending=true;
+          movementDetectedAt=now;
           gpsFollowupPending=true;
           gpsFollowupAfter=now; // GPS-fix moet NA bewegingsdetectie zijn
           Serial.printf("BEWEGING: direct TTN melden (delta=%ld)\n",long(delta));
@@ -296,8 +297,12 @@ void loop() {
       const bool initialMotionAlert = movementPending;
       if(!buildFrame(reason)) { Serial.println("Payload-encode mislukt"); delay(1000); break; }
       // Heltec send() is non-blocking; 'verzendaanvraag' != ontvangen bij TTN.
+      if(reason==2 && initialMotionAlert) {
+        Serial.printf("DIAGNOSE BEWEGING -> RADIO-AANVRAAG: %lu ms\n",
+          (unsigned long)(millis()-movementDetectedAt));
+      }
       LoRaWAN.send();
-      Serial.printf("TTN VERZENDAANVRAAG: reden=%u, GPS=%s\n",
+      Serial.printf("TTN VERZENDAANVRAAG: reden=%u, GPS=%s (geen ontvangstbevestiging)\n",
         reason,gpsFresh()?"JA":"NEE");
       lastSendAt=millis();
       hasSentAny=true;
