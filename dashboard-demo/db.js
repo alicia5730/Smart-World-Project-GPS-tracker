@@ -1,0 +1,497 @@
+const path = require('path');
+const fs = require('fs');
+const { DatabaseSync } = require('node:sqlite');
+
+const DB_DIR = path.join(__dirname, 'data');
+const DB_PATH = path.join(DB_DIR, 'rm-trackers.db');
+
+fs.mkdirSync(DB_DIR, { recursive: true });
+const db = new DatabaseSync(DB_PATH);
+
+db.exec(`
+  PRAGMA journal_mode = WAL;
+  PRAGMA foreign_keys = ON;
+
+  CREATE TABLE IF NOT EXISTS projects (
+    project_number TEXT PRIMARY KEY,
+    project TEXT UNIQUE NOT NULL,
+    plaats TEXT NOT NULL,
+    lat REAL NOT NULL,
+    lon REAL NOT NULL,
+    radius_km REAL NOT NULL DEFAULT 3.0,
+    status TEXT NOT NULL DEFAULT 'Actief',
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS trackers (
+    id TEXT PRIMARY KEY,
+    dev_eui TEXT UNIQUE NOT NULL,
+    materiaal TEXT NOT NULL,
+    type TEXT NOT NULL,
+    bordcode TEXT,
+    project TEXT,
+    locatie_naam TEXT,
+    lat REAL,
+    lon REAL,
+    laatst_bijgewerkt TEXT,
+    last_gps_at TEXT,
+    batterij_pct INTEGER,
+    batterij_spanning REAL
+  );
+
+  CREATE TABLE IF NOT EXISTS tracker_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tracker_id TEXT NOT NULL,
+    tijd TEXT NOT NULL,
+    plaats TEXT NOT NULL,
+    lat REAL NOT NULL,
+    lon REAL NOT NULL,
+    FOREIGN KEY (tracker_id) REFERENCES trackers(id) ON DELETE CASCADE
+  );
+
+  CREATE TABLE IF NOT EXISTS project_assignments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tracker_id TEXT NOT NULL,
+    project_number TEXT,
+    project_name TEXT NOT NULL,
+    assigned_at TEXT NOT NULL,
+    unassigned_at TEXT,
+    note TEXT
+  );
+
+  CREATE INDEX IF NOT EXISTS idx_history_tracker ON tracker_history(tracker_id, tijd);
+  CREATE INDEX IF NOT EXISTS idx_assign_tracker ON project_assignments(tracker_id, assigned_at);
+`);
+
+function ensureSchemaUpToDate() {
+  const projCols = db.prepare('PRAGMA table_info(projects)').all().map((c) => c.name);
+  if (!projCols.includes('project_number')) {
+    db.exec(`
+      DROP TABLE IF EXISTS tracker_history;
+      DROP TABLE IF EXISTS trackers;
+      DROP TABLE IF EXISTS projects;
+      CREATE TABLE projects (
+        project_number TEXT PRIMARY KEY,
+        project TEXT UNIQUE NOT NULL,
+        plaats TEXT NOT NULL,
+        lat REAL NOT NULL,
+        lon REAL NOT NULL,
+        radius_km REAL NOT NULL DEFAULT 3.0,
+        status TEXT NOT NULL DEFAULT 'Actief',
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE trackers (
+        id TEXT PRIMARY KEY,
+        dev_eui TEXT UNIQUE NOT NULL,
+        materiaal TEXT NOT NULL,
+        type TEXT NOT NULL,
+        bordcode TEXT,
+        project TEXT,
+        locatie_naam TEXT,
+        lat REAL,
+        lon REAL,
+        laatst_bijgewerkt TEXT,
+        last_gps_at TEXT,
+        batterij_pct INTEGER,
+        batterij_spanning REAL
+      );
+      CREATE TABLE tracker_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        tracker_id TEXT NOT NULL,
+        tijd TEXT NOT NULL,
+        plaats TEXT NOT NULL,
+        lat REAL NOT NULL,
+        lon REAL NOT NULL,
+        FOREIGN KEY (tracker_id) REFERENCES trackers(id) ON DELETE CASCADE
+      );
+    `);
+  }
+}
+ensureSchemaUpToDate();
+
+function normalizeDevEui(raw) {
+  return String(raw || '').toUpperCase().replace(/[^A-F0-9]/g, '');
+}
+
+function isValidDevEui(devEui) {
+  return /^[A-F0-9]{16}$/.test(devEui);
+}
+
+function nextProjectNumber() {
+  const rows = db.prepare('SELECT project_number FROM projects').all();
+  let maxNum = 0;
+  for (const r of rows) {
+    const m = /^PRJ-(\d+)$/.exec(r.project_number || '');
+    if (m) maxNum = Math.max(maxNum, Number(m[1]));
+  }
+  return `PRJ-${String(maxNum + 1).padStart(4, '0')}`;
+}
+
+function getAllData() {
+  const projectRows = db
+    .prepare(
+      `SELECT project_number AS projectNumber, project, plaats, lat, lon,
+              radius_km AS radiusKm, status, created_at AS createdAt
+       FROM projects
+       ORDER BY created_at DESC`
+    )
+    .all();
+
+  const projects = {};
+  for (const p of projectRows) {
+    projects[p.project] = {
+      projectNumber: p.projectNumber,
+      plaats: p.plaats,
+      lat: p.lat,
+      lon: p.lon,
+      radiusKm: p.radiusKm,
+      status: p.status,
+      createdAt: p.createdAt
+    };
+  }
+
+  const trackerRows = db
+    .prepare(
+      `SELECT id, dev_eui AS devEui, materiaal, type, bordcode, project,
+              locatie_naam AS locatieNaam, lat, lon,
+              laatst_bijgewerkt AS laatstBijgewerkt, last_gps_at AS lastGpsAt,
+              batterij_pct AS batterijPct, batterij_spanning AS batterijSpanning
+       FROM trackers
+       ORDER BY id ASC`
+    )
+    .all();
+
+  const historyStmt = db.prepare(
+    'SELECT tijd, plaats, lat, lon FROM tracker_history WHERE tracker_id = ? ORDER BY tijd ASC LIMIT 30'
+  );
+  const assignStmt = db.prepare(
+    'SELECT project_number AS projectNumber, project_name AS projectName, assigned_at AS assignedAt, unassigned_at AS unassignedAt, note FROM project_assignments WHERE tracker_id = ? ORDER BY assigned_at DESC LIMIT 20'
+  );
+
+  const trackers = trackerRows.map((t) => ({
+    ...t,
+    history: historyStmt.all(t.id),
+    assignments: assignStmt.all(t.id)
+  }));
+
+  return { projects, trackers };
+}
+
+function createProject({ project, plaats, lat, lon, radiusKm }) {
+  const name = String(project || '').trim();
+  const loc = String(plaats || '').trim();
+  const latNum = Number(lat);
+  const lonNum = Number(lon);
+  const radNum = Number(radiusKm);
+
+  if (!name) throw new Error('Projectnaam is verplicht.');
+  if (!loc) throw new Error('Projectlocatie is verplicht.');
+  if (!Number.isFinite(latNum) || latNum < -90 || latNum > 90) {
+    throw new Error('Latitude moet een geldig getal tussen -90 en 90 zijn.');
+  }
+  if (!Number.isFinite(lonNum) || lonNum < -180 || lonNum > 180) {
+    throw new Error('Longitude moet een geldig getal tussen -180 en 180 zijn.');
+  }
+  if (!Number.isFinite(radNum) || radNum <= 0) {
+    throw new Error('Geofence-radius moet een positief getal zijn.');
+  }
+
+  const dup = db.prepare('SELECT project_number FROM projects WHERE LOWER(project) = LOWER(?)').get(name);
+  if (dup) throw new Error(`Er bestaat al een project met de naam "${name}".`);
+
+  const projectNumber = nextProjectNumber();
+  const createdAt = new Date().toISOString();
+
+  db.prepare(
+    `INSERT INTO projects (project_number, project, plaats, lat, lon, radius_km, status, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, 'Actief', ?)`
+  ).run(projectNumber, name, loc, latNum, lonNum, radNum, createdAt);
+
+  return { projectNumber, project: name, plaats: loc, lat: latNum, lon: lonNum, radiusKm: radNum, status: 'Actief' };
+}
+
+function updateProject(projectNumber, { project, plaats, lat, lon, radiusKm, status }) {
+  const existing = db.prepare('SELECT * FROM projects WHERE project_number = ?').get(projectNumber);
+  if (!existing) throw new Error('Project niet gevonden.');
+
+  const name = String(project ?? existing.project).trim();
+  const loc = String(plaats ?? existing.plaats).trim();
+  const latNum = Number(lat ?? existing.lat);
+  const lonNum = Number(lon ?? existing.lon);
+  const radNum = Number(radiusKm ?? existing.radius_km);
+  const nextStatus = status === 'Afgerond' ? 'Afgerond' : 'Actief';
+
+  if (!name) throw new Error('Projectnaam is verplicht.');
+  if (!loc) throw new Error('Projectlocatie is verplicht.');
+  if (!Number.isFinite(latNum) || latNum < -90 || latNum > 90) throw new Error('Ongeldige latitude.');
+  if (!Number.isFinite(lonNum) || lonNum < -180 || lonNum > 180) throw new Error('Ongeldige longitude.');
+  if (!Number.isFinite(radNum) || radNum <= 0) throw new Error('Geofence-radius moet een positief getal zijn.');
+
+  const conflict = db
+    .prepare('SELECT project_number FROM projects WHERE LOWER(project) = LOWER(?) AND project_number != ?')
+    .get(name, projectNumber);
+  if (conflict) throw new Error(`Projectnaam "${name}" is al in gebruik.`);
+
+  const nowIso = new Date().toISOString();
+  db.exec('BEGIN');
+  try {
+    db.prepare(
+      `UPDATE projects
+       SET project = ?, plaats = ?, lat = ?, lon = ?, radius_km = ?, status = ?
+       WHERE project_number = ?`
+    ).run(name, loc, latNum, lonNum, radNum, nextStatus, projectNumber);
+
+    if (name !== existing.project) {
+      db.prepare('UPDATE trackers SET project = ? WHERE project = ?').run(name, existing.project);
+      db.prepare('UPDATE project_assignments SET project_name = ? WHERE project_number = ?').run(name, projectNumber);
+    }
+
+    if (nextStatus === 'Afgerond' && existing.status !== 'Afgerond') {
+      db.prepare(
+        `UPDATE project_assignments
+         SET unassigned_at = ?, note = COALESCE(note, '') || ' (Project afgerond)'
+         WHERE project_number = ? AND unassigned_at IS NULL`
+      ).run(nowIso, projectNumber);
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+
+  return { projectNumber, project: name, plaats: loc, lat: latNum, lon: lonNum, radiusKm: radNum, status: nextStatus };
+}
+
+function createTracker({ id, devEui, type, bordcode, project }) {
+  const matId = String(id || '').trim();
+  const cleanEui = normalizeDevEui(devEui);
+  const matType = String(type || '').trim();
+  const code = String(bordcode || '').trim();
+  const projName = project ? String(project).trim() : null;
+
+  if (!matId) throw new Error('Uniek materiaalnummer / materiaal-ID is verplicht.');
+  if (!matType) throw new Error('Materiaaltype is verplicht.');
+  if (!isValidDevEui(cleanEui)) {
+    throw new Error('DevEUI moet uit exact 16 hexadecimale tekens bestaan (0-9, A-F).');
+  }
+
+  const dupId = db.prepare('SELECT id FROM trackers WHERE LOWER(id) = LOWER(?)').get(matId);
+  if (dupId) throw new Error(`Materiaal-ID "${matId}" bestaat al.`);
+
+  const dupEui = db.prepare('SELECT id, materiaal FROM trackers WHERE UPPER(dev_eui) = ?').get(cleanEui);
+  if (dupEui) {
+    throw new Error(`DevEUI ${cleanEui} is al gekoppeld aan ${dupEui.materiaal} (${dupEui.id}).`);
+  }
+
+  let projRow = null;
+  if (projName) {
+    projRow = db.prepare('SELECT project_number, project, status FROM projects WHERE project = ?').get(projName);
+    if (!projRow) throw new Error(`Project "${projName}" bestaat niet.`);
+  }
+
+  const displayName = matType === 'Verkeersbord' && code ? `Bord ${code} (${matId})` : `${matType} (${matId})`;
+  const nowIso = new Date().toISOString();
+
+  db.exec('BEGIN');
+  try {
+    db.prepare(
+      `INSERT INTO trackers (id, dev_eui, materiaal, type, bordcode, project, locatie_naam, lat, lon, laatst_bijgewerkt, last_gps_at, batterij_pct, batterij_spanning)
+       VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, NULL, NULL)`
+    ).run(matId, cleanEui, displayName, matType, code || null, projRow ? projRow.project : null);
+
+    if (projRow) {
+      db.prepare(
+        `INSERT INTO project_assignments (tracker_id, project_number, project_name, assigned_at, note)
+         VALUES (?, ?, ?, ?, 'Geregistreerd en gekoppeld')`
+      ).run(matId, projRow.project_number, projRow.project, nowIso);
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+
+  return { id: matId, devEui: cleanEui, materiaal: displayName, type: matType, project: projRow ? projRow.project : null };
+}
+
+function assignTrackerToProject(trackerId, targetProjectName, note = 'Overgeplaatst') {
+  const tracker = db.prepare('SELECT * FROM trackers WHERE id = ?').get(trackerId);
+  if (!tracker) throw new Error('Materiaal/tracker niet gevonden.');
+
+  const nowIso = new Date().toISOString();
+  let targetProj = null;
+
+  if (targetProjectName) {
+    targetProj = db.prepare('SELECT project_number, project FROM projects WHERE project = ?').get(targetProjectName);
+    if (!targetProj) throw new Error(`Doelproject "${targetProjectName}" niet gevonden.`);
+  }
+
+  db.exec('BEGIN');
+  try {
+    db.prepare(
+      'UPDATE project_assignments SET unassigned_at = ? WHERE tracker_id = ? AND unassigned_at IS NULL'
+    ).run(nowIso, trackerId);
+
+    db.prepare('UPDATE trackers SET project = ? WHERE id = ?').run(targetProj ? targetProj.project : null, trackerId);
+
+    if (targetProj) {
+      db.prepare(
+        `INSERT INTO project_assignments (tracker_id, project_number, project_name, assigned_at, note)
+         VALUES (?, ?, ?, ?, ?)`
+      ).run(trackerId, targetProj.project_number, targetProj.project, nowIso, note);
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+
+  return { trackerId, project: targetProj ? targetProj.project : null };
+}
+
+function importBulk({ projects = {}, trackers = [] }) {
+  const upsertProject = db.prepare(`
+    INSERT INTO projects (project_number, project, plaats, lat, lon, radius_km, status, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(project) DO UPDATE SET
+      plaats = excluded.plaats,
+      lat = excluded.lat,
+      lon = excluded.lon,
+      radius_km = excluded.radius_km
+  `);
+
+  const upsertTracker = db.prepare(`
+    INSERT INTO trackers (id, dev_eui, materiaal, type, bordcode, project, locatie_naam, lat, lon, laatst_bijgewerkt, last_gps_at, batterij_pct, batterij_spanning)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      dev_eui = excluded.dev_eui,
+      materiaal = excluded.materiaal,
+      type = excluded.type,
+      bordcode = excluded.bordcode,
+      project = excluded.project,
+      locatie_naam = excluded.locatie_naam,
+      lat = excluded.lat,
+      lon = excluded.lon,
+      laatst_bijgewerkt = excluded.laatst_bijgewerkt,
+      last_gps_at = excluded.last_gps_at,
+      batterij_pct = excluded.batterij_pct,
+      batterij_spanning = excluded.batterij_spanning
+  `);
+
+  const clearHistory = db.prepare('DELETE FROM tracker_history WHERE tracker_id = ?');
+  const insertHistory = db.prepare(
+    'INSERT INTO tracker_history (tracker_id, tijd, plaats, lat, lon) VALUES (?, ?, ?, ?, ?)'
+  );
+
+  const nowIso = new Date().toISOString();
+  db.exec('BEGIN');
+  try {
+    for (const [name, p] of Object.entries(projects)) {
+      const existing = db.prepare('SELECT project_number FROM projects WHERE project = ?').get(name);
+      const projNum = existing ? existing.project_number : nextProjectNumber();
+      upsertProject.run(
+        projNum,
+        name,
+        p.plaats || name,
+        Number(p.lat),
+        Number(p.lon),
+        Number(p.radiusKm) || 3.0,
+        p.status || 'Actief',
+        p.createdAt || nowIso
+      );
+    }
+
+    for (const t of trackers) {
+      const cleanEui = normalizeDevEui(t.devEui);
+      if (!cleanEui) continue;
+      const hasCoords = Number.isFinite(Number(t.lat)) && Number.isFinite(Number(t.lon));
+      upsertTracker.run(
+        t.id,
+        cleanEui,
+        t.materiaal,
+        t.type,
+        t.bordcode || null,
+        t.project || null,
+        hasCoords ? t.locatieNaam || null : null,
+        hasCoords ? Number(t.lat) : null,
+        hasCoords ? Number(t.lon) : null,
+        t.laatstBijgewerkt || null,
+        hasCoords ? t.lastGpsAt || t.laatstBijgewerkt || null : null,
+        t.batterijPct != null ? Number(t.batterijPct) : null,
+        t.batterijSpanning != null ? Number(t.batterijSpanning) : null
+      );
+
+      if (hasCoords && Array.isArray(t.history) && t.history.length > 0) {
+        clearHistory.run(t.id);
+        for (const h of t.history) {
+          insertHistory.run(t.id, h.tijd, h.plaats, Number(h.lat), Number(h.lon));
+        }
+      }
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+
+  return { projectsCount: Object.keys(projects).length, trackersCount: trackers.length };
+}
+
+function recordUplink({ devEui, lat, lon, batterijPct, batterijSpanning, locatieNaam }) {
+  const cleanEui = normalizeDevEui(devEui);
+  if (!cleanEui) throw new Error('devEui ontbreekt');
+
+  const nowIso = new Date().toISOString();
+  const existing = db.prepare('SELECT id, materiaal, type, project FROM trackers WHERE UPPER(dev_eui) = ?').get(cleanEui);
+  if (!existing) {
+    throw new Error(`Onbekende DevEUI ${cleanEui}. Registreer dit materiaal eerst in het dashboard.`);
+  }
+
+  const hasValidGps =
+    lat != null &&
+    lon != null &&
+    Number.isFinite(Number(lat)) &&
+    Number.isFinite(Number(lon)) &&
+    !(Number(lat) === 0 && Number(lon) === 0);
+
+  const plaats = hasValidGps ? locatieNaam || `${Number(lat).toFixed(5)}, ${Number(lon).toFixed(5)}` : null;
+
+  if (hasValidGps) {
+    db.prepare(
+      `UPDATE trackers
+       SET lat = ?, lon = ?, locatie_naam = ?, laatst_bijgewerkt = ?, last_gps_at = ?,
+           batterij_pct = COALESCE(?, batterij_pct),
+           batterij_spanning = COALESCE(?, batterij_spanning)
+       WHERE id = ?`
+    ).run(Number(lat), Number(lon), plaats, nowIso, nowIso, batterijPct ?? null, batterijSpanning ?? null, existing.id);
+
+    db.prepare('INSERT INTO tracker_history (tracker_id, tijd, plaats, lat, lon) VALUES (?, ?, ?, ?, ?)').run(
+      existing.id,
+      nowIso,
+      plaats,
+      Number(lat),
+      Number(lon)
+    );
+  } else {
+    db.prepare(
+      `UPDATE trackers
+       SET laatst_bijgewerkt = ?,
+           batterij_pct = COALESCE(?, batterij_pct),
+           batterij_spanning = COALESCE(?, batterij_spanning)
+       WHERE id = ?`
+    ).run(nowIso, batterijPct ?? null, batterijSpanning ?? null, existing.id);
+  }
+
+  return { trackerId: existing.id, devEui: cleanEui, laatstBijgewerkt: nowIso, hasValidGps };
+}
+
+module.exports = {
+  DB_PATH,
+  getAllData,
+  createProject,
+  updateProject,
+  createTracker,
+  assignTrackerToProject,
+  importBulk,
+  recordUplink
+};

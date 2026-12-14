@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const QRCode = require('qrcode');
+const db = require('./db');
 
 const PORT = process.env.PORT || 8080;
 const ALLOWED_PHONE = '0683143242';
@@ -169,12 +170,12 @@ function sendJson(res, status, data, extraHeaders = {}) {
   res.end(JSON.stringify(data));
 }
 
-function readJsonBody(req) {
+function readJsonBody(req, maxBytes = 16 * 1024) {
   return new Promise((resolve, reject) => {
     let body = '';
     req.on('data', (chunk) => {
       body += chunk;
-      if (body.length > 16 * 1024) {
+      if (body.length > maxBytes) {
         reject(new Error('Payload te groot'));
         req.destroy();
       }
@@ -269,6 +270,118 @@ const server = http.createServer(async (req, res) => {
     );
   }
 
+  // SQLite Data API (beveiligd achter SSO-sessie)
+  if (urlPath === '/api/data' && req.method === 'GET') {
+    const session = parseSessionFromReq(req);
+    if (!session) return sendJson(res, 401, { error: 'Inloggen vereist.' });
+    return sendJson(res, 200, db.getAllData());
+  }
+
+  if (urlPath === '/api/import' && req.method === 'POST') {
+    const session = parseSessionFromReq(req);
+    if (!session) return sendJson(res, 401, { error: 'Inloggen vereist.' });
+    try {
+      const payload = await readJsonBody(req, 10 * 1024 * 1024);
+      const result = db.importBulk(payload);
+      return sendJson(res, 200, { ok: true, ...result });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  // US-01: Project aanmaken
+  if (urlPath === '/api/projects' && req.method === 'POST') {
+    const session = parseSessionFromReq(req);
+    if (!session) return sendJson(res, 401, { error: 'Inloggen vereist.' });
+    try {
+      const body = await readJsonBody(req);
+      const created = db.createProject(body);
+      return sendJson(res, 201, { ok: true, project: created });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  // US-03: Project bijwerken / afronden
+  if (urlPath.startsWith('/api/projects/') && req.method === 'PUT') {
+    const session = parseSessionFromReq(req);
+    if (!session) return sendJson(res, 401, { error: 'Inloggen vereist.' });
+    try {
+      const projectNumber = decodeURIComponent(urlPath.slice('/api/projects/'.length));
+      const body = await readJsonBody(req);
+      const updated = db.updateProject(projectNumber, body);
+      return sendJson(res, 200, { ok: true, project: updated });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  // US-02: Materiaal + GPS-tracker registreren
+  if (urlPath === '/api/trackers' && req.method === 'POST') {
+    const session = parseSessionFromReq(req);
+    if (!session) return sendJson(res, 401, { error: 'Inloggen vereist.' });
+    try {
+      const body = await readJsonBody(req);
+      const created = db.createTracker(body);
+      return sendJson(res, 201, { ok: true, tracker: created });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  // US-03: Materiaal koppelen, ontkoppelen of overplaatsen
+  if (urlPath.startsWith('/api/trackers/') && urlPath.endsWith('/assign') && req.method === 'POST') {
+    const session = parseSessionFromReq(req);
+    if (!session) return sendJson(res, 401, { error: 'Inloggen vereist.' });
+    try {
+      const trackerId = decodeURIComponent(
+        urlPath.slice('/api/trackers/'.length, -'/assign'.length)
+      );
+      const body = await readJsonBody(req);
+      const updated = db.assignTrackerToProject(trackerId, body.project || null, body.note || 'Bijgewerkt');
+      return sendJson(res, 200, { ok: true, ...updated });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  // LoRaWAN Webhook (ondersteunt zowel JSON als TTN v3 10-byte base64 payload)
+  if (urlPath === '/api/lorawan/uplink' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req, 64 * 1024);
+      const devEui = body.devEui || body?.end_device_ids?.dev_eui;
+      let lat = body.lat;
+      let lon = body.lon;
+      let batterijPct = body.batterijPct;
+
+      const frmPayload = body?.uplink_message?.frm_payload;
+      if (frmPayload && (lat == null || lon == null)) {
+        const buf = Buffer.from(frmPayload, 'base64');
+        if (buf.length >= 9) {
+          const rawLat = buf.readInt32BE(0) / 1e6;
+          const rawLon = buf.readInt32BE(4) / 1e6;
+          if (!(rawLat === 0 && rawLon === 0)) {
+            lat = rawLat;
+            lon = rawLon;
+          }
+          batterijPct = buf.readUInt8(8);
+        }
+      }
+
+      const saved = db.recordUplink({
+        devEui,
+        lat,
+        lon,
+        batterijPct,
+        batterijSpanning: body.batterijSpanning,
+        locatieNaam: body.locatieNaam
+      });
+      return sendJson(res, 200, { ok: true, ...saved });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
   // Bescherm het Excel-databestand achter de SSO-sessie
   if (urlPath === '/data/trackers.xlsx') {
     const session = parseSessionFromReq(req);
@@ -277,10 +390,14 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  // Statische bestanden serveren
+  // Statische bestanden serveren (blokkeer config & SQLite databasebestanden)
   const safePath = urlPath === '/' ? '/index.html' : urlPath;
   const filePath = path.normalize(path.join(__dirname, safePath));
-  if (!filePath.startsWith(__dirname) || filePath.endsWith('.auth-config.json')) {
+  if (
+    !filePath.startsWith(__dirname) ||
+    filePath.endsWith('.auth-config.json') ||
+    filePath.includes('.db')
+  ) {
     res.writeHead(403);
     return res.end('Forbidden');
   }
