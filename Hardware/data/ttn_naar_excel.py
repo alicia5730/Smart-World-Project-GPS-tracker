@@ -19,6 +19,7 @@ import shutil
 import socket
 import sqlite3
 import tempfile
+import threading
 import time
 from datetime import datetime, timezone
 from uuid import uuid4
@@ -168,7 +169,7 @@ def _save_workbook_atomic(wb, path):
         Path(temporary).unlink(missing_ok=True)
 
 
-def sync_dashboard(conn, dashboard_path, *, reset_demo=False, backup_dir=None):
+def sync_dashboard(conn, dashboard_path, *, reset_demo=False, backup_dir=None, publish_live=True):
     """Update alleen echte DevEUI's, behoud materiaal/project/kolommen.
 
     reset_demo=True: maak expliciet een lege Trackers-sheet met dezelfde headers
@@ -257,7 +258,7 @@ def sync_dashboard(conn, dashboard_path, *, reset_demo=False, backup_dir=None):
         # Browser kan de wijziging via SSE krijgen zonder Excel te downloaden.
         # Het JSON-bestand is alleen beschikbaar via de ingelogde /api/trackers.
         snapshot_path = path.with_name("live-trackers.json")
-        if changed or not snapshot_path.exists():
+        if publish_live and (changed or not snapshot_path.exists()):
             snapshot = []
             real_euis = set(euis)  # alleen ECHTE TTN-DevEUI's uit SQLite, nooit demo-rijen
             for row in ws.iter_rows(min_row=2, values_only=True):
@@ -321,6 +322,80 @@ def publish_snapshot(path, payload):
         os.replace(temporary, path)
     finally:
         Path(temporary).unlink(missing_ok=True)
+
+
+def publish_realtime_snapshot(conn, dashboard_path):
+    """Update live site direct uit SQLite; geen Excel-read/write per uplink.
+
+    Bekende project-/materiaalgegevens worden behouden uit de vorige snapshot.
+    De Excel-export wordt los hiervan in een andere thread bijgewerkt.
+    """
+    snapshot_path = Path(dashboard_path).with_name("live-trackers.json")
+    try:
+        previous = json.loads(snapshot_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        previous = {}
+    meta = {
+        str(t.get("devEui") or "").upper(): t
+        for t in previous.get("trackers", [])
+        if isinstance(t, dict) and t.get("devEui")
+    }
+    out = []
+    euis = [r[0] for r in conn.execute(
+        "SELECT DISTINCT dev_eui FROM events ORDER BY dev_eui")]
+    for eui in euis:
+        rows = conn.execute(
+            """SELECT received_at,gps_time,gps_valid,latitude,longitude,
+                      event_type,battery_v FROM events
+               WHERE dev_eui=? ORDER BY received_at DESC,id DESC""",
+            (eui,),
+        ).fetchall()
+        if not rows:
+            continue
+        last = rows[0]
+        fix = next((r for r in rows if r[2] and r[3] is not None
+                    and r[4] is not None), None)
+        battery = next((r[6] for r in rows if r[6] is not None), None)
+        existing = meta.get(eui, {})
+        history = [
+            {"tijd": row[1] or row[0], "plaats": "GPS via TTN",
+             "lat": row[3], "lon": row[4]}
+            for row in reversed([
+                r for r in rows if r[2] and r[3] is not None
+                and r[4] is not None
+            ][:100])
+        ]
+        if not history:
+            history = existing.get("history") or []
+        gps_time = (fix[1] or fix[0]) if fix else existing.get("laatsteGpsFix")
+        lat = fix[3] if fix else existing.get("lat")
+        lon = fix[4] if fix else existing.get("lon")
+        out.append({
+            "id": str(existing.get("id") or "TTN-" + eui),
+            "devEui": eui,
+            "materiaal": str(existing.get("materiaal") or "Niet gekoppeld"),
+            "type": str(existing.get("type") or "Onbekend"),
+            "project": str(existing.get("project") or "Onbekend"),
+            "locatieNaam": ("Beweging gedetecteerd (TTN)"
+                           if last[5] == "beweging" else
+                           "Opstartmelding (TTN)" if last[5] == "opstart"
+                           else "GPS via TTN"),
+            "lat": lat, "lon": lon,
+            "laatstBijgewerkt": last[0],
+            "laatsteGpsFix": gps_time,
+            "batterijPct": None,  # ongekalibreerde spanning != batterijpercentage
+            "batterijSpanning": battery if battery is not None
+                               else existing.get("batterijSpanning"),
+            "history": history,
+        })
+    payload = {"version": 1, "projects": previous.get("projects") or [],
+               "trackers": out}
+    # Geen SSE-notificatie als data ongewijzigd is.
+    if payload != previous:
+        publish_snapshot(snapshot_path, payload)
+        LOG.info("LIVE JSON bijgewerkt: %d tracker(s) (geen Excel-herlezing)",
+                 len(out))
+    return len(out)
 
 
 def migrate_legacy_excel(conn, source_path):
@@ -403,6 +478,10 @@ def main():
         raise SystemExit("GPS-ontvanger draait al of instance_port bezet") from exc
     conn = connect_db(db_path)
     client = None
+    wake = threading.Event()
+    export_wake = threading.Event()
+    shutdown = threading.Event()
+    export_thread = None
     try:
         if args.migrate_excel:
             n = migrate_legacy_excel(conn, ROOT / config.get("excel_path", "RM_GPS_database.xlsx"))
@@ -440,6 +519,7 @@ def main():
             return done
         drain_pending()
         sync_dashboard(conn, dashboard_path, reset_demo=args.reset_demo)
+        publish_realtime_snapshot(conn, dashboard_path)
         if any((args.import_uplink, args.recover_rejected, args.migrate_excel,
                 args.sync_dashboard, args.reset_demo)):
             return
@@ -485,8 +565,11 @@ def main():
                     os.replace(temp, dest)
                 finally:
                     Path(temp).unlink(missing_ok=True)
-                LOG.info("TTN ontvangen: %s type=%s GPS=%s (wachtrij)", record["device_id"],
-                         record["event_type"], record["gps_valid"])
+                delay = (datetime.now(timezone.utc) - utc(record["received"])).total_seconds()
+                LOG.info("TTN ontvangen: %s type=%s GPS=%s; TTN->Python=%.1fs (wachtrij)",
+                         record["device_id"], record["event_type"],
+                         record["gps_valid"], delay)
+                wake.set()
             except OSError:
                 LOG.exception("TTN-uplink kon niet worden opgeslagen")
         client.on_connect = on_connect
@@ -494,25 +577,63 @@ def main():
         client.on_message = on_message
         client.connect_async(config["mqtt_host"], int(config.get("mqtt_port", 8883)), 60)
         client.loop_start()
-        LOG.info("Ontvanger gestart: TTN -> SQLite -> live API + trackers.xlsx; Ctrl+C om te stoppen")
-        last_reconcile = time.monotonic()
+        def export_loop():
+            # Eigen SQLite-verbinding: zware openpyxl I/O mag LIVE nooit blokkeren.
+            export_db = connect_db(db_path)
+            try:
+                while not shutdown.is_set():
+                    notified = export_wake.wait(timeout=60)
+                    export_wake.clear()
+                    if shutdown.is_set():
+                        break
+                    if notified:
+                        # Uplinks kort na elkaar worden samengevoegd tot één Excel-write.
+                        shutdown.wait(3.0)
+                        export_wake.clear()
+                    if shutdown.is_set():
+                        break
+                    try:
+                        count, changed = sync_dashboard(
+                            export_db, dashboard_path, publish_live=False)
+                        if changed:
+                            LOG.info("Excel-export klaar: %d tracker(s)", count)
+                    except (OSError, sqlite3.Error, ValueError):
+                        LOG.exception("Excel-export mislukt; live data blijft werken")
+            finally:
+                export_db.close()
+
+        export_thread = threading.Thread(target=export_loop, daemon=True,
+                                         name="rm-excel-export")
+        export_thread.start()
+        LOG.info("Ontvanger gestart: TTN -> SQLite -> DIRECT live API; Excel asynchroon")
+        wake.set()  # oude wachtrij bij opstarten verwerken
+        last_healthcheck = time.monotonic()
         while True:
+            wake.wait(timeout=10.0)
+            wake.clear()
             try:
                 new_events = drain_pending()
-                if new_events or time.monotonic() - last_reconcile >= 60:
-                    count, changed = sync_dashboard(conn, dashboard_path)
-                    last_reconcile = time.monotonic()
-                    if new_events or changed:
-                        LOG.info("Live dashboard bijgewerkt (trackers=%d, gewijzigd=%s)", count, changed)
+                if new_events:
+                    count = publish_realtime_snapshot(conn, dashboard_path)
+                    export_wake.set()
+                    LOG.info("TTN -> LIVE verwerkt: %d bericht(en), %d tracker(s)",
+                             new_events, count)
+                elif time.monotonic() - last_healthcheck >= 60:
+                    # Herstel/reconcile bij eventuele gemiste bestandsevents.
+                    publish_realtime_snapshot(conn, dashboard_path)
+                    last_healthcheck = time.monotonic()
             except (OSError, sqlite3.Error, ValueError, PermissionError):
-                LOG.exception("Opslag/synchronisatie mislukt; volgende poging volgt")
-            time.sleep(max(1, float(config.get("flush_interval_seconds", 5))))
+                LOG.exception("Live-verwerking mislukt; opgeslagen wachtrij blijft behouden")
     except KeyboardInterrupt:
         LOG.info("Ontvanger gestopt")
     finally:
+        shutdown.set()
+        export_wake.set()
         if client:
             client.disconnect()
             client.loop_stop()
+        if export_thread:
+            export_thread.join(timeout=3)
         conn.close()
         lock.close()
 
