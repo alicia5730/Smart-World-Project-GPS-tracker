@@ -218,12 +218,8 @@ def sync_dashboard(conn, dashboard_path, *, reset_demo=False, backup_dir=None):
                 for e in reversed([e for e in events if e[1] and e[2] is not None and e[3] is not None][:100])
             ]
             row_idx = lookup.get(eui)
-            # Het ongewijzigde dashboard kan geen marker tekenen zonder GPS.
-            # Bewaar GPS-loze events wel in SQLite, maar maak pas een nieuwe
-            # dashboardrij zodra er een eerste geldige locatie beschikbaar is.
-            if row_idx is None and location is None:
-                LOG.info("Tracker %s heeft nog geen GPS-fix; event bewaard in SQLite", eui)
-                continue
+            # Ook zonder eerste GPS-fix hoort de bewegingsmelding in de tabel.
+            # De kaart zelf slaat dit punt over totdat er een verse positie is.
             if row_idx is None:
                 row_idx = ws.max_row + 1
                 lookup[eui] = row_idx
@@ -254,9 +250,58 @@ def sync_dashboard(conn, dashboard_path, *, reset_demo=False, backup_dir=None):
                     changed = True
         if changed or not path.exists():
             _save_workbook_atomic(wb, path)
+        # Browser kan de wijziging via SSE krijgen zonder Excel te downloaden.
+        # Het JSON-bestand is alleen beschikbaar via de ingelogde /api/trackers.
+        snapshot_path = path.with_name("live-trackers.json")
+        if changed or not snapshot_path.exists():
+            snapshot = []
+            for row in ws.iter_rows(min_row=2, values_only=True):
+                values = dict(zip(headers, row))
+                if not values.get("devEui"):
+                    continue
+                raw_history = values.get("historyJson") or "[]"
+                try:
+                    history = json.loads(raw_history) if isinstance(raw_history, str) else []
+                    if not isinstance(history, list):
+                        history = []
+                except ValueError:
+                    history = []
+                last_gps = history[-1].get("tijd") if history else None
+                for column in ("lat", "lon", "batterijPct", "batterijSpanning"):
+                    values[column] = (float(values[column]) if type(values.get(column)) in (int, float) else None)
+                snapshot.append({
+                    "id": str(values.get("id") or ""),
+                    "devEui": str(values["devEui"]),
+                    "materiaal": str(values.get("materiaal") or "Niet gekoppeld"),
+                    "type": str(values.get("type") or "Onbekend"),
+                    "project": str(values.get("project") or "Onbekend"),
+                    "locatieNaam": str(values.get("locatieNaam") or "Onbekend"),
+                    "lat": values["lat"], "lon": values["lon"],
+                    "laatstBijgewerkt": str(values.get("laatstBijgewerkt") or ""),
+                    "laatsteGpsFix": last_gps,
+                    "batterijPct": values["batterijPct"],
+                    "batterijSpanning": values["batterijSpanning"],
+                    "history": history,
+                })
+            publish_snapshot(snapshot_path, {"version": 1, "trackers": snapshot})
         return len(euis), changed
     finally:
         wb.close()
+
+
+def publish_snapshot(path, payload):
+    """Publish a complete browser snapshot atomically after database and Excel sync."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=".live-trackers-", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as file:
+            json.dump(payload, file, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
 
 
 def migrate_legacy_excel(conn, source_path):
