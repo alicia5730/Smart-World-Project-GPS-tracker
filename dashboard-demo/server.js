@@ -363,7 +363,7 @@ const server = http.createServer(async (req, res) => {
   // Alleen noodzakelijke dashboardsources serveren. Geen node_modules,
   // authenticatiebestanden, back-ups, interne data of andere lokale bestanden.
   const allowedPage = new Set(['/', '/index.html', '/styles.css', '/app.js', '/live-data.js', '/favicon.ico']);
-  const allowedAsset = urlPath.startsWith('/assets/') && /\\.(?:svg|png|jpe?g|webp)$/i.test(urlPath);
+  const allowedAsset = urlPath.startsWith('/assets/') && /\.(?:svg|png|jpe?g|webp)$/i.test(urlPath);
   const allowedExcel = urlPath === '/data/trackers.xlsx';
   if (!allowedPage.has(urlPath) && !allowedAsset && !allowedExcel) {
     return sendJson(res, 404, { error: 'Niet gevonden' });
