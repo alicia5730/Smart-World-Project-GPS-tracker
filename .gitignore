@@ -244,3 +244,6 @@ dashboard-demo/node_modules/
 # Back-ups van migraties en lokale dashboardstatus
 dashboard-demo/data/backups/
 Hardware/data/*.db*
+
+# Local display firmware OTAA credentials (never commit)
+Hardware/sketch_nov10a/RM_GPS_TTN_Display/keys.h
