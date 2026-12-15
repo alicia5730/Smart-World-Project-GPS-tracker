@@ -3,14 +3,31 @@ const fs = require('fs');
 const { DatabaseSync } = require('node:sqlite');
 
 const DB_DIR = path.join(__dirname, 'data');
-const DB_PATH = path.join(DB_DIR, 'rm-trackers.db');
+// Eén SQLite database voor TTN-uplinks, projecten, materialen en gebruikers.
+const DB_PATH = path.resolve(__dirname, '..', 'Hardware', 'data', 'gps_tracking.db');
+fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
 
 fs.mkdirSync(DB_DIR, { recursive: true });
 const db = new DatabaseSync(DB_PATH);
 
 db.exec(`
   PRAGMA journal_mode = WAL;
+  PRAGMA busy_timeout = 10000;
   PRAGMA foreign_keys = ON;
+
+  CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    dedup_key TEXT UNIQUE NOT NULL, dev_eui TEXT NOT NULL,
+    device_id TEXT NOT NULL, received_at TEXT NOT NULL,
+    gps_time TEXT, gps_valid INTEGER NOT NULL,
+    latitude REAL, longitude REAL, event_type TEXT NOT NULL,
+    motion INTEGER NOT NULL, battery_v REAL,
+    satellites INTEGER, payload_version TEXT, f_cnt INTEGER, session TEXT,
+    CHECK (gps_valid IN (0, 1)),
+    CHECK (gps_valid = 1 OR (latitude IS NULL AND longitude IS NULL))
+  );
+  CREATE INDEX IF NOT EXISTS idx_events_eui_received
+    ON events(dev_eui, received_at DESC, id DESC);
 
   CREATE TABLE IF NOT EXISTS projects (
     project_number TEXT PRIMARY KEY,
@@ -84,48 +101,11 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_logs(timestamp DESC);
 `);
 
+// NOOIT tabellen weggooien bij een schema-update: GPS-historie moet blijven.
 function ensureSchemaUpToDate() {
-  const projCols = db.prepare('PRAGMA table_info(projects)').all().map((c) => c.name);
-  if (!projCols.includes('project_number')) {
-    db.exec(`
-      DROP TABLE IF EXISTS tracker_history;
-      DROP TABLE IF EXISTS trackers;
-      DROP TABLE IF EXISTS projects;
-      CREATE TABLE projects (
-        project_number TEXT PRIMARY KEY,
-        project TEXT UNIQUE NOT NULL,
-        plaats TEXT NOT NULL,
-        lat REAL NOT NULL,
-        lon REAL NOT NULL,
-        radius_km REAL NOT NULL DEFAULT 3.0,
-        status TEXT NOT NULL DEFAULT 'Actief',
-        created_at TEXT NOT NULL
-      );
-      CREATE TABLE trackers (
-        id TEXT PRIMARY KEY,
-        dev_eui TEXT UNIQUE NOT NULL,
-        materiaal TEXT NOT NULL,
-        type TEXT NOT NULL,
-        bordcode TEXT,
-        project TEXT,
-        locatie_naam TEXT,
-        lat REAL,
-        lon REAL,
-        laatst_bijgewerkt TEXT,
-        last_gps_at TEXT,
-        batterij_pct INTEGER,
-        batterij_spanning REAL
-      );
-      CREATE TABLE tracker_history (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        tracker_id TEXT NOT NULL,
-        tijd TEXT NOT NULL,
-        plaats TEXT NOT NULL,
-        lat REAL NOT NULL,
-        lon REAL NOT NULL,
-        FOREIGN KEY (tracker_id) REFERENCES trackers(id) ON DELETE CASCADE
-      );
-    `);
+  const columns = db.prepare('PRAGMA table_info(projects)').all().map(row => row.name);
+  if (!columns.includes('project_number')) {
+    throw new Error('Oud projectenschema aangetroffen. Maak een back-up en migreer voordat je opstart; data wordt niet verwijderd.');
   }
 }
 ensureSchemaUpToDate();
@@ -196,6 +176,84 @@ function getAllData() {
   }));
 
   return { projects, trackers };
+}
+
+// Project- en materiaalregistratie + TTN-telemetrie worden hier gecombineerd.
+// Het Python-proces schrijft de ruwe, ongewijzigde events en live JSON.
+// Er is géén tweede kopie van GPS-metingen in tracker_history nodig.
+function getLiveSnapshot() {
+  const livePath = path.join(__dirname, 'data', 'live-trackers.json');
+  let incoming = { trackers: [] };
+  try { incoming = JSON.parse(fs.readFileSync(livePath, 'utf8')); }
+  catch (err) { if (err.code !== 'ENOENT') console.warn('Ongeldige live snapshot:', err.message); }
+  const byEui = new Map();
+  for (const t of Array.isArray(incoming.trackers) ? incoming.trackers : []) {
+    if (t && isValidDevEui(normalizeDevEui(t.devEui))) {
+      byEui.set(normalizeDevEui(t.devEui), { ...t });
+    }
+  }
+
+  // Herstel zichtbaarheid na een checkout waarbij het JSON-bestand ontbreekt.
+  if (!byEui.size) {
+    const seen = db.prepare('SELECT DISTINCT dev_eui FROM events').all();
+    const last = db.prepare(
+      'SELECT received_at, event_type, battery_v FROM events WHERE dev_eui=? ORDER BY received_at DESC, id DESC LIMIT 1');
+    const gps = db.prepare(
+      'SELECT latitude, longitude, COALESCE(gps_time,received_at) AS fix_at FROM events WHERE dev_eui=? AND gps_valid=1 ORDER BY received_at DESC,id DESC LIMIT 1');
+    for (const { dev_eui: eui } of seen) {
+      const current = last.get(eui), position = gps.get(eui);
+      byEui.set(eui, {
+        id: 'TTN-' + eui, devEui: eui,
+        lat: position ? position.latitude : null,
+        lon: position ? position.longitude : null,
+        laatsteGpsFix: position ? position.fix_at : null,
+        laatstBijgewerkt: current.received_at,
+        locatieNaam: current.event_type === 'beweging' ? 'Beweging gedetecteerd (TTN)' : 'GPS via TTN',
+        batterijPct: null, batterijSpanning: current.battery_v,
+        history: []
+      });
+    }
+  }
+
+  const registered = db.prepare(
+    'SELECT id,dev_eui AS devEui,materiaal,type,bordcode,project FROM trackers ORDER BY id').all();
+  const registeredEuis = new Set();
+  for (const t of registered) {
+    const eui = normalizeDevEui(t.devEui);
+    registeredEuis.add(eui);
+    const raw = byEui.get(eui) || {};
+    byEui.set(eui, {
+      ...raw, ...t, devEui: eui,
+      lat: raw.lat ?? null, lon: raw.lon ?? null,
+      laatstBijgewerkt: raw.laatstBijgewerkt || null,
+      laatsteGpsFix: raw.laatsteGpsFix || null,
+      batterijPct: raw.batterijPct ?? null,
+      batterijSpanning: raw.batterijSpanning ?? null,
+      history: Array.isArray(raw.history) ? raw.history : [],
+      locatieNaam: raw.locatieNaam || 'Nog geen TTN-melding'
+    });
+  }
+
+  const projects = db.prepare(
+    'SELECT project_number AS projectNumber,project,plaats,lat,lon,radius_km AS radiusKm,status,created_at AS createdAt FROM projects ORDER BY project'
+  ).all();
+
+  const trackers = [...byEui.values()].map(t => ({
+    ...t, devEui: normalizeDevEui(t.devEui),
+    id: t.id || 'TTN-' + normalizeDevEui(t.devEui),
+    materiaal: t.materiaal || 'Niet gekoppeld',
+    type: t.type || 'Onbekend',
+    project: t.project || '',
+    registered: registeredEuis.has(normalizeDevEui(t.devEui))
+  }));
+  return { version: 1, projects, trackers };
+}
+
+function getUnregisteredTrackers() {
+  const live = getLiveSnapshot();
+  return live.trackers.filter(t => !t.registered)
+    .map(t => ({ devEui: t.devEui, laatstBijgewerkt: t.laatstBijgewerkt || null,
+                 locatieNaam: t.locatieNaam, gpsBeschikbaar: t.lat != null && t.lon != null }));
 }
 
 function createProject({ project, plaats, lat, lon, radiusKm }) {
@@ -651,6 +709,8 @@ module.exports = {
   logAudit,
   listAuditLogs,
   getAllData,
+  getLiveSnapshot,
+  getUnregisteredTrackers,
   createProject,
   updateProject,
   createTracker,
