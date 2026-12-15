@@ -99,7 +99,7 @@ class TFTContractTests(unittest.TestCase):
         self.assertIn("static const bool GPS_DIAG_TFT_OFF = false;", self.src)
         self.assertLess(self.src.index("Serial1.begin(115200,SERIAL_8N1,GPS_RX,GPS_TX);"),
                         self.src.index("display.st7735_init();"))
-        self.assertIn("if(!GPS_DIAG_TFT_OFF && tftInitialized &&", self.src)
+        self.assertIn("screenVisible && radioSafe", self.src)
         self.assertRegex(self.src, r"digitalWrite\(\s*GPS_POWER\s*,\s*HIGH\s*\);")
         self.assertNotRegex(self.src, r"digitalWrite\(\s*GPS_POWER\s*,\s*LOW\s*\);")
         self.assertIn("CHECKSUM_OK=%lu CHECKSUM_FOUT=%lu", self.src)
