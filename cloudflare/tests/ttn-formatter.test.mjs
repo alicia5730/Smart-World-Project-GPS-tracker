@@ -6,10 +6,10 @@ import { runInNewContext } from 'node:vm';
 const source=readFileSync(new URL('../../Hardware/data/TTN_decoder_v2.js',import.meta.url),'utf8');
 // TTN uses ECMAScript 5.1: catch common syntax incompatibilities.
 test('TTN formatter stays ES5.1-compatible and implements decodeUplink',()=>{
-  assert.doesNotMatch(source,/\\b(?:const|let)\\s+\\w+|=>|\\?\\.|\\bimport\\s|\\bexport\\s/);
-  assert.match(source,/function decodeUplink\\(input\\)/);
+  assert.doesNotMatch(source,/\b(?:const|let)\s+\w+|=>|\?\.|\bimport\s|\bexport\s/);
+  assert.match(source,/function decodeUplink\(input\)/);
 });
-const decode=runInNewContext(source+'\\ndecodeUplink',Object.create(null));
+const decode=runInNewContext(source+'\ndecodeUplink',Object.create(null));
 
 function sample(version=2,fix=true){
   const b=new Uint8Array(version===2?18:14);
