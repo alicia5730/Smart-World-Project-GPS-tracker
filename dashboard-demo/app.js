@@ -850,7 +850,7 @@ async function loadWorkbookFromArrayBuffer(buffer) {
     throw new Error(err.error || `HTTP ${saveRes.status}`);
   }
 
-  await applyDataset(parsedProjects, parsedTrackers);
+  await loadFromDatabase();
 }
 
 document.getElementById('btn-import').addEventListener('click', () => {
@@ -872,6 +872,10 @@ excelFileInput.addEventListener('change', async (e) => {
 });
 
 async function loadFromDatabase() {
+  if (typeof window.rmLiveRefresh === 'function') {
+    await window.rmLiveRefresh();
+    return;
+  }
   showDataBanner('Trackerdata wordt geladen uit SQLite-database...');
   try {
     const response = await fetch('/api/data');
@@ -969,11 +973,9 @@ function enterDashboard(user) {
   appShell.classList.remove('hidden');
   setTimeout(() => map.invalidateSize(), 50);
 
-  if (!dataLoaded) {
-    dataLoaded = true;
-    loadFromDatabase();
-    if (window.rmLiveStart) window.rmLiveStart();
-  }
+  if (window.rmLiveStart) window.rmLiveStart();
+  if (window.rmTrackerDiscoveryStart && !isViewer) window.rmTrackerDiscoveryStart();
+  dataLoaded = true;
 }
 
 async function startAuth(isRememberedAuto = false) {
@@ -1075,6 +1077,9 @@ otpDigits.forEach((input, idx) => {
 });
 
 function showLoginScreen() {
+  if (window.rmLiveStop) window.rmLiveStop();
+  if (window.rmTrackerDiscoveryStop) window.rmTrackerDiscoveryStop();
+  dataLoaded = false;
   appShell.classList.add('hidden');
   loginScreen.classList.remove('hidden');
   clearLoginMessages();
