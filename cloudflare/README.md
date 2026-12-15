@@ -143,3 +143,32 @@ npx.cmd wrangler d1 execute DB --remote --command "SELECT device_id,received_at,
 Cloudflare D1/Workers and TTN are independent of localhost. The application is still a pilot; before 3,000-4,000 trackers in production add: project/company isolation, SSO or phishing-resistant MFA, encryption-at-application-layer for TOTP secrets, load testing, SQL pagination, data retention and R2 archives, offline telemetry/retry monitoring, D1 backup/restore, EU GDPR/employee privacy governance, approved OSM/PDOK map and geocoding service quotas, and full LoRaWAN airtime/gateway capacity planning. Public TTN Community network has its own airtime limitations.
 
 The existing localhost database is not erased, and the original Node app can remain running in parallel if desired.
+
+## TTN Live Data: "Verwacht 14 bytes RM-GPS-v1" (old decoder)
+
+**Actual TTN uplinks have already been received on FPort 2 with v2 18-byte frames.**
+If TTN Live Data reports `Verwacht 14 bytes RM-GPS-v1`, the device or application
+still uses an **old v1-only Uplink Payload Formatter**. This does **not** mean
+radio uplinks failed. The Things Stack still forwards binary `frm_payload`
+when a formatter errors; the Cloudflare Worker decodes `frm_payload` directly
+without relying on TTN `decoded_payload`.
+
+To display decoded locations and movement **inside TTN**:
+1. TTN Console → Applications → device `rm-tracker-001` → Payload formatters
+   → **Uplink**. If the device inherits the application formatter, update
+   Applications → Payload formatters → Uplink instead.
+2. Select **JavaScript**, replace the existing v1 decoder with the **entire**
+   contents of [`Hardware/data/TTN_decoder_v2.js`](../Hardware/data/TTN_decoder_v2.js),
+   and **Save changes**. This version supports v1/14-byte and v2/18-byte FPort 2
+   and uses JavaScript syntax supported by TTN (ES5.1).
+3. Wait for a **new** uplink (the old Live Data errors will not retroactively change),
+   and check `decoded_payload.payload_version=RM-GPS-v2`, `event_type=beweging`,
+   `gps_valid=true`, and coordinates.
+4. Check Cloudflare D1 independently:
+
+```cmd
+npx.cmd wrangler d1 execute DB --remote --command "SELECT id,device_id,received_at,event_type,gps_valid,latitude,longitude FROM events ORDER BY id DESC LIMIT 5"
+```
+
+If new TTN uplinks are seen but D1 stays empty, inspect TTN webhook delivery
+and TTN Application ID/Basic Auth; do not change Heltec radio keys.
