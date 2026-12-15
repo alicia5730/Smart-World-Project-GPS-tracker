@@ -256,3 +256,30 @@ npx.cmd wrangler deploy
 Verander niet de OTAA-sleutels of webhook. De huidige firmware stuurt al
 nieuwe GPS-fixes bij beweging en 2 geplande berichten per 24 uur; geen
 nieuwe Arduino-upload is nodig voor deze dashboardfuncties.
+
+## Per-tracker Heltec-schermschakelaar
+
+Het originele live-dashboard heeft onder elk tracker-detail twee compacte acties:
+**Scherm 30 sec aan** / **Scherm uit**. Bestaande tracker health, geofence,
+bewegingsalerts, D1-gebruikers en TTN-uplinks zijn ongewijzigd.
+
+Stel **alleen in Cloudflare Workers secrets** een TTN API-key in met
+`Write downlink application traffic` voor applicatie `TTN_APPLICATION_ID`:
+
+```bash
+cd cloudflare
+npx wrangler secret put TTN_DOWNLINK_API_KEY
+```
+
+Standaard TTN API-host: `https://eu1.cloud.thethings.network`.
+Voor een andere TTN regio/tenant mag `TTN_API_BASE` worden ingesteld als
+server-side Worker-variabele, bijv. `https://nam1.cloud.thethings.network`.
+Nooit een API-key in Git of frontendcode plaatsen.
+
+De tracker wordt gekoppeld via de **bestaande** `tracker_state.device_id` uit
+geauthenticeerde TTN-uplinks; geen extra D1-migratie. Alleen ingelogde
+medewerkers/beheerders kunnen downlinks plannen. De TTN *queue push* op
+FPort 3 gebruikt `D1 01` (30 s aan) of `D1 00` (uit).
+TTN bevestigt alleen **in wachtrij**, geen uitvoering; Class A luistert
+na een volgende uplink. Het apparaat moet de bijgewerkte
+`RM_GPS_TTN_Display.ino` draaien, anders reageren schermknoppen niet.
