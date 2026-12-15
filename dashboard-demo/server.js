@@ -5,10 +5,12 @@ const crypto = require('crypto');
 const QRCode = require('qrcode');
 const db = require('./db');
 
-const PORT = process.env.PORT || 8080;
+const PORT = process.env.PORT !== undefined ? Number(process.env.PORT) : 8080;
 const HOST = process.env.HOST || '127.0.0.1'; // bind lokaal; externe hosting vereist HTTPS
 const INITIAL_ADMIN_PHONE = '0683143242';
-const CONFIG_PATH = path.join(__dirname, '.auth-config.json');
+const CONFIG_PATH = process.env.RM_AUTH_CONFIG_PATH
+  ? path.resolve(process.env.RM_AUTH_CONFIG_PATH)
+  : path.join(__dirname, '.auth-config.json');
 const SESSION_COOKIE = 'rm_sso_session';
 const REMEMBER_PHONE_COOKIE = 'rm_remembered_phone';
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000; // 8 uur
@@ -624,5 +626,5 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`RM Verkeerstechniek Dashboard + gratis TOTP SSO draait op http://${HOST}:${PORT}`);
+  console.log(`RM Verkeerstechniek Dashboard + TOTP SSO draait op http://${HOST}:${server.address().port}`);
 });
