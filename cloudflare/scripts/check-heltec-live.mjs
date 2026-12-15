@@ -67,6 +67,7 @@ try {
       const rows = query(latestSQL);
       found = rows.find(row=>Number(row.id)>baseId);
       if (found) break;
+      console.log('Controle '+(i+1)+'/18: nog geen nieuwe D1-meting (laatste event-id: '+(rows[0]?.id??0)+').');
     }
     if (found) {
       console.log('\nPASS: Een NIEUW event is in D1 opgeslagen tijdens deze test.');
