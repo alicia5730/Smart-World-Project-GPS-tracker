@@ -333,6 +333,38 @@ const server = http.createServer(async (req, res) => {
     );
   }
 
+  // Class A-downlink naar één Heltec; ontvangst pas na de volgende uplink.
+  const screenMatch = urlPath.match(/^\/api\/trackers\/([A-Fa-f0-9]{16})\/screen$/);
+  if (screenMatch && req.method === 'POST') {
+    const session = parseSessionFromReq(req);
+    if (!session) return sendJson(res, 401, { error: 'Inloggen vereist.' });
+    if (session.role === 'viewer') return sendJson(res, 403, { error: 'Alleen medewerkers en beheerders.' });
+    const eui = screenMatch[1].toUpperCase(), deviceId = db.getTtnDeviceId(eui);
+    if (!deviceId) return sendJson(res, 409, { error: 'Nog geen TTN device ID: wacht op een uplink.' });
+    const app = process.env.TTN_APPLICATION_ID, key = process.env.TTN_DOWNLINK_API_KEY;
+    if (!app || !key) return sendJson(res, 503, { error: 'TTN_APPLICATION_ID of TTN_DOWNLINK_API_KEY ontbreekt.' });
+    try {
+      const body = await readJsonBody(req);
+      if (typeof body.enabled !== 'boolean') return sendJson(res, 400, { error: 'enabled moet boolean zijn.' });
+      const valid = value => /^[a-z0-9](?:[a-z0-9-]{0,34}[a-z0-9])?$/.test(value || '');
+      if (!valid(app) || !valid(deviceId)) return sendJson(res, 400, { error: 'Ongeldige TTN device ID.' });
+      const base = new URL(process.env.TTN_API_BASE || 'https://eu1.cloud.thethings.network');
+      if (base.protocol !== 'https:' || base.username || base.password || base.pathname !== '/' ||
+          base.search || base.hash) return sendJson(res, 400, { error: 'Ongeldige TTN API-host.' });
+      const endpoint = new URL('/api/v3/as/applications/' + app + '/devices/' + deviceId + '/down/push', base);
+      const response = await fetch(endpoint, { method:'POST',
+        headers:{Authorization:'Bearer ' + key, 'Content-Type':'application/json'},
+        body:JSON.stringify({downlinks:[{f_port:3,frm_payload:body.enabled?'0QE=':'0QA=',priority:'NORMAL',confirmed:false}]}),
+        signal:AbortSignal.timeout(10000) });
+      if (!response.ok) return sendJson(res, 502, { error:'TTN API HTTP '+response.status+'. Controleer API-rechten en regio.' });
+      db.logAudit({actorPhone:session.phone,actorName:session.name,action:'SCREEN_REQUEST',
+        details:eui+': '+(body.enabled?'30 sec tonen':'uit')});
+      return sendJson(res, 202, { ok:true,queued:true,note:'TTN-wachtrij; pas na volgende uplink, geen apparaatbevestiging.' });
+    } catch (error) {
+      return sendJson(res, 502, { error:'TTN-schermverzoek mislukt; controleer instellingen en verbinding.' });
+    }
+  }
+
   // Dezelfde centrale SQLite-database als Python. De live snapshot bevat
   // geregistreerde materialen én TTN-devices die nog niet gekoppeld zijn.
   if (urlPath === '/api/trackers/unregistered' && req.method === 'GET') {
