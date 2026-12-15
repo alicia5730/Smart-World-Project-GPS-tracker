@@ -71,6 +71,7 @@ test('Gedeelde TTN events + projectregistratie + onbekende tracker', () => {
     assert.equal(change.project, null);
     assert.equal(db.getAllData().trackers.find(t => t.id === 'J16-001').project, '');
   } finally {
+    db.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
