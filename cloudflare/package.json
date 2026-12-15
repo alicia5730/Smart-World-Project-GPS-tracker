@@ -1,0 +1,17 @@
+{
+  "name": "rm-gps-cloudflare-full-dashboard",
+  "version": "0.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Exact RM Verkeerstechniek dashboard on Cloudflare with TTN, D1, Authy-compatible TOTP and projects",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "db:local": "wrangler d1 migrations apply DB --local",
+    "db:remote": "wrangler d1 migrations apply DB --remote",
+    "test": "node --test tests/*.test.mjs",
+    "test:sql": "python tests/test_full_schema.py"
+  },
+  "dependencies": { "qrcode-generator": "^1.4.4" },
+  "devDependencies": { "wrangler": "^4.0.0" }
+}

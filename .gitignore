@@ -218,3 +218,35 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# RM GPS TTN credentials and locally generated telemetry
+Hardware/sketch_nov10a/RM_GPS_TTN/keys.h
+Hardware/data/gps_tracking.db*
+Hardware/data/wachtrij/
+Hardware/data/afgekeurd/
+Hardware/data/backups/
+Hardware/data/*.log
+
+# Live dashboard data and authentication secrets
+dashboard-demo/.auth-config.json
+dashboard-demo/data/live-trackers.json
+
+# SQLite: bewaar één operationele database lokaal, nooit Git-tracked
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+# Legacy dashboarddata en gegenereerde app-dependencies
+dashboard-demo/data/rm-trackers.db*
+dashboard-demo/node_modules/
+# Back-ups van migraties en lokale dashboardstatus
+dashboard-demo/data/backups/
+Hardware/data/*.db*
+
+# Local display firmware OTAA credentials (never commit)
+Hardware/sketch_nov10a/RM_GPS_TTN_Display/keys.h
+
+# Local recovery snapshots stay on disk, never commit them
+dashboard-demo/data-backup*/

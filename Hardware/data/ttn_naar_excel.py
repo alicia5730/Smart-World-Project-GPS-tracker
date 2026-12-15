@@ -1,15 +1,12 @@
-"""TTN MQTT uplinks naar de bestaande RM Excelwerkmap. Python 3.10+.
+"""TTN -> SQLite -> bestaand dashboard-demo/data/trackers.xlsx.
 
-TTN_API_KEY wordt interactief gevraagd of uit een omgevingsvariabele gelezen.
-Voor testen zonder TTN: --import-uplink voorbeeld_uplink.json
-Er wordt geen project-, materiaal- of batterijinformatie toegevoegd.
+Het dashboard en de Excel-kolommen blijven ongewijzigd. De werkelijke historie
+staat in gps_tracking.db; Excel is alleen de compatibele dashboardweergave.
+Python 3.10+; voor Excel is openpyxl nodig, MQTT gebruikt paho-mqtt.
 """
 from __future__ import annotations
 
 import argparse
-import base64
-from copy import copy
-from datetime import datetime, timezone
 import getpass
 import hashlib
 import json
@@ -20,312 +17,659 @@ from pathlib import Path
 import re
 import shutil
 import socket
+import sqlite3
 import tempfile
+import threading
 import time
-import uuid
+from datetime import datetime, timezone
+from uuid import uuid4
+
+from rm_payload import decode_raw_rm_payload
 
 LOG = logging.getLogger("rm-gps")
 ROOT = Path(__file__).resolve().parent
+HEADERS = ("id", "devEui", "materiaal", "type", "project", "locatieNaam",
+           "lat", "lon", "laatstBijgewerkt", "batterijPct",
+           "batterijSpanning", "historyJson")
 
 
-def utc(value):
-    if not isinstance(value, str):
-        raise ValueError("Tijdstip ontbreekt of is geen tekst")
-    dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    if dt.tzinfo is None:
-        raise ValueError("Tijdstip heeft geen tijdzone")
-    return dt.astimezone(timezone.utc)
+def utc(text):
+    if isinstance(text, datetime):
+        value = text
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=timezone.utc)  # legacy Excel timestamps are UTC
+    elif isinstance(text, str):
+        value = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if value.tzinfo is None:
+            raise ValueError("TTN-tijdstip mist tijdzone")
+    else:
+        raise ValueError("Ontvangsttijd ontbreekt")
+    return value.astimezone(timezone.utc)
 
 
-def coordinate(value, limit):
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError("Coordinaten moeten getallen zijn")
-    if not math.isfinite(value) or abs(value) > limit:
-        raise ValueError("Coordinaat buiten bereik")
+def iso(value):
+    return utc(value).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def number(value, limit):
+    if type(value) not in (int, float) or not math.isfinite(value) or abs(value) > limit:
+        raise ValueError("Ongeldige GPS-coordinaat")
     return float(value)
 
 
 def parse_uplink(event, application_id=None):
-    ids = event.get("end_device_ids", {})
-    application = ids.get("application_ids", {}).get("application_id")
-    if application_id and application != application_id:
-        raise ValueError("Bericht van andere application")
+    ids = event.get("end_device_ids") or {}
+    app = (ids.get("application_ids") or {}).get("application_id")
+    if application_id and app != application_id:
+        raise ValueError("Onverwachte TTN-applicatie")
+    eui = str(ids.get("dev_eui") or "").upper()
     device = ids.get("device_id")
-    eui = ids.get("dev_eui", "").upper()
-    if not isinstance(device, str) or not device or not re.fullmatch(r"[0-9A-F]{16}", eui):
-        raise ValueError("Device ID of geldige DevEUI ontbreekt")
-    up = event.get("uplink_message", {})
-    data = up.get("decoded_payload")
-    if not isinstance(data, dict):
-        raise ValueError("decoded_payload ontbreekt. Stel eerst de TTN-decoder in")
-    if data.get("gps_valid") is not True:
-        raise ValueError("Geen expliciet geldige GPS-fix")
-    lat = coordinate(data.get("latitude"), 90)
-    lon = coordinate(data.get("longitude"), 180)
-    received = up.get("received_at") or event.get("received_at")
-    utc(received)
-    fix_time = data.get("gps_time")
-    if fix_time is not None:
-        fix = utc(fix_time)
-        if fix.timestamp() > utc(received).timestamp() + 300:
-            raise ValueError("GPS-tijd ligt in de toekomst")
-    counter = up.get("f_cnt")
-    if type(counter) is not int or counter < 0:
-        raise ValueError("Frame teller ontbreekt of is ongeldig")
-    session = up.get("session_key_id")
-    raw = up.get("frm_payload", "")
-    # Ontbrekende sessie: gebruik de stabiele TTN-ontvangsttijd als extra sleutel.
-    identity = [application, eui, session or received, counter, raw]
-    key = hashlib.sha256(json.dumps(identity, separators=(",", ":")).encode()).hexdigest()
-    return {"key": key, "dev_eui": eui, "device_id": device, "session": session,
-            "frame": counter, "received": received, "gps_time": fix_time,
-            "latitude": lat, "longitude": lon,
-            "payload_version": data.get("payload_version", ""),
-            "raw_hex": base64.b64decode(raw, validate=True).hex().upper() if raw else ""}
+    if not re.fullmatch(r"[A-F0-9]{16}", eui) or not isinstance(device, str) or not device:
+        raise ValueError("Geldige DevEUI en apparaat-ID vereist")
+    up = event.get("uplink_message") or {}
+    raw = up.get("frm_payload")
+    if raw:
+        data = decode_raw_rm_payload(raw, up.get("f_port"))
+    else:
+        data = up.get("decoded_payload")
+        if not isinstance(data, dict):
+            raise ValueError("Geen ruwe of gedecodeerde RM-GPS-payload")
+    valid = data.get("gps_valid")
+    if type(valid) is not bool:
+        raise ValueError("gps_valid moet een boolean zijn")
+    lat = number(data.get("latitude"), 90) if valid else None
+    lon = number(data.get("longitude"), 180) if valid else None
+    received = iso(up.get("received_at") or event.get("received_at"))
+    fix = data.get("gps_time") if valid else None
+    if fix:
+        fix = iso(fix)
+        if utc(fix).timestamp() > utc(received).timestamp() + 300:
+            raise ValueError("GPS-tijd ligt in toekomst")
+    reason = str(data.get("event_type") or ("beweging" if data.get("motion") else "periodiek"))
+    if reason not in ("beweging", "periodiek", "opstart"):
+        raise ValueError("Onbekend berichttype")
+    motion = data.get("motion", reason == "beweging")
+    if type(motion) is not bool:
+        raise ValueError("motion moet boolean zijn")
+    battery = data.get("battery_v")
+    if battery is not None:
+        if type(battery) not in (float, int) or not math.isfinite(battery) or not 2.5 <= battery <= 4.4:
+            raise ValueError("Batterijspanning onjuist")
+        battery = float(battery)
+    frame = up.get("f_cnt", 0)  # frame zero mag bij TTN ontbreken
+    if type(frame) is not int or frame < 0:
+        raise ValueError("Ongeldige frameteller")
+    session = str(up.get("session_key_id") or "")
+    payload_identity = [app, eui, session or received, frame, raw or data]
+    key = hashlib.sha256(json.dumps(payload_identity, sort_keys=True, default=str).encode()).hexdigest()
+    return dict(key=key, dev_eui=eui, device_id=device, received=received,
+                gps_time=fix, gps_valid=valid, latitude=lat, longitude=lon,
+                event_type=reason, motion=motion, battery_v=battery,
+                satellites=data.get("gps_satellites"),
+                payload_version=str(data.get("payload_version") or ""),
+                f_cnt=frame, session=session)
 
 
-class ExcelReceiver:
-    def __init__(self, config, base=ROOT):
-        self.base = Path(base)
-        path = Path(config["excel_path"])
-        self.path = path if path.is_absolute() else self.base / path
-        self.sheet = config.get("sheet_name", "Metingen")
-        self.pending = self.base / "wachtrij"
-        self.rejected = self.base / "afgekeurd"
-        self.pending.mkdir(parents=True, exist_ok=True)
-        self.rejected.mkdir(parents=True, exist_ok=True)
-        self.backed_up = False
+def connect_db(path):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path, timeout=30)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA busy_timeout=30000")
+    conn.execute("""CREATE TABLE IF NOT EXISTS events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        dedup_key TEXT UNIQUE NOT NULL, dev_eui TEXT NOT NULL,
+        device_id TEXT NOT NULL, received_at TEXT NOT NULL,
+        gps_time TEXT, gps_valid INTEGER NOT NULL,
+        latitude REAL, longitude REAL, event_type TEXT NOT NULL,
+        motion INTEGER NOT NULL, battery_v REAL,
+        satellites INTEGER, payload_version TEXT, f_cnt INTEGER, session TEXT,
+        CHECK (gps_valid IN (0, 1)),
+        CHECK (gps_valid = 1 OR (latitude IS NULL AND longitude IS NULL))
+    )""")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_events_eui_received ON events(dev_eui, received_at DESC, id DESC)")
+    conn.commit()
+    return conn
 
-    def enqueue(self, event, application_id=None):
-        record = parse_uplink(event, application_id)
-        dest = self.pending / (record["key"] + ".json")
-        # Callback is de enige producent. Tempbestand wordt pas na fsync zichtbaar.
-        fd, temporary = tempfile.mkstemp(dir=self.pending, suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(record, handle, ensure_ascii=False, allow_nan=False)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temporary, dest)
-        finally:
-            Path(temporary).unlink(missing_ok=True)
-        return record
 
-    @staticmethod
-    def headers(ws):
-        result = {}
-        for cell in ws[1]:
-            if cell.value is None:
+def save_event(conn, record):
+    with conn:
+        cur = conn.execute(
+            """INSERT OR IGNORE INTO events (
+            dedup_key, dev_eui, device_id, received_at, gps_time, gps_valid,
+            latitude, longitude, event_type, motion, battery_v, satellites,
+            payload_version, f_cnt, session) VALUES
+            (:key,:dev_eui,:device_id,:received,:gps_time,:gps_valid,
+             :latitude,:longitude,:event_type,:motion,:battery_v,:satellites,
+             :payload_version,:f_cnt,:session)""",
+            record,
+        )
+    return cur.rowcount > 0
+
+
+def _make_dashboard(path):
+    from openpyxl import Workbook
+    path.parent.mkdir(parents=True, exist_ok=True)
+    wb = Workbook()
+    sheet = wb.active
+    sheet.title = "Trackers"
+    sheet.append(HEADERS)
+    project = wb.create_sheet("Projecten")
+    project.append(("project", "plaats", "lat", "lon", "radiusKm"))
+    return wb
+
+
+def _save_workbook_atomic(wb, path):
+    fd, temporary = tempfile.mkstemp(prefix="trackers-", suffix=".xlsx", dir=path.parent)
+    os.close(fd)
+    try:
+        wb.save(temporary)
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def sync_dashboard(conn, dashboard_path, *, reset_demo=False, backup_dir=None, publish_live=True):
+    """Update alleen echte DevEUI's, behoud materiaal/project/kolommen.
+
+    reset_demo=True: maak expliciet een lege Trackers-sheet met dezelfde headers
+    en behoud Projecten. Maak altijd eerst een back-up van de bestaande werkmap.
+    """
+    from openpyxl import load_workbook
+    path = Path(dashboard_path)
+    excel_locked = path.with_name("~$" + path.name).exists()
+    if excel_locked:
+        LOG.warning("trackers.xlsx staat open: live JSON blijft werken; Excel later opnieuw bijwerken")
+    wb = load_workbook(path) if path.exists() else _make_dashboard(path)
+    try:
+        if "Trackers" not in wb or "Projecten" not in wb:
+            raise ValueError("Dashboardwerkmap moet Trackers en Projecten hebben")
+        ws = wb["Trackers"]
+        headers = [c.value for c in ws[1]]
+        if tuple(headers[:12]) != HEADERS:
+            raise ValueError("Dashboardkolommen zijn niet compatibel")
+        changed = False
+        if reset_demo and ws.max_row > 1:
+            if path.exists():
+                backups = Path(backup_dir or ROOT / "backups")
+                backups.mkdir(parents=True, exist_ok=True)
+                name = backups / ("trackers_before_reset_" + datetime.now().strftime("%Y%m%d_%H%M%S") + ".xlsx")
+                shutil.copy2(path, name)
+                LOG.warning("Back-up van bestaande trackers.xlsx: %s", name)
+            ws.delete_rows(2, ws.max_row - 1)
+            changed = True
+        lookup = {}
+        for row_idx in range(2, ws.max_row + 1):
+            eui = str(ws.cell(row_idx, 2).value or "").upper().strip()
+            if eui:
+                if eui in lookup:
+                    raise ValueError("Dubbele DevEUI in dashboardwerkmap: " + eui)
+                lookup[eui] = row_idx
+        euis = [r[0] for r in conn.execute("SELECT DISTINCT dev_eui FROM events ORDER BY dev_eui")]
+        # Nieuwe beheerschermen delen dezelfde SQLite met de TTN-uplinks.
+        # Metadata komt uit 'trackers', nooit meer uit een tweede rm-trackers.db.
+        admin_tables = {r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        admin_trackers = {}
+        if "trackers" in admin_tables:
+            admin_trackers = {
+                row[1].upper(): row
+                for row in conn.execute(
+                    "SELECT id,dev_eui,materiaal,type,project FROM trackers")}
+        for eui in sorted(set(euis) | set(admin_trackers)):
+
+            events = conn.execute("""SELECT received_at,gps_valid,latitude,longitude,
+                            event_type,battery_v FROM events
+                            WHERE dev_eui=? ORDER BY received_at DESC,id DESC""", (eui,)).fetchall()
+            admin = admin_trackers.get(eui)
+            if not events and admin is None:
                 continue
-            if cell.value in result:
-                raise ValueError("Dubbele kolomnaam in " + ws.title)
-            result[cell.value] = cell.column
-        return result
-
-    @staticmethod
-    def append_row(ws, values):
-        headers = ExcelReceiver.headers(ws)
-        if ws.max_row >= 1048576:
-            raise ValueError("Excelblad is vol. Archiveer eerst de meetgeschiedenis")
-        row = ws.max_row + 1
-        for name, value in values.items():
-            if name not in headers:
-                raise ValueError("Kolom ontbreekt: " + name)
-            cell = ws.cell(row, headers[name])
-            if row > 2:
-                cell._style = copy(ws.cell(row - 1, headers[name])._style)
-            cell.value = value
-            # Alle apparaat/netwerktekst blijft tekst, ook als deze met = begint.
-            if isinstance(value, str):
-                cell.data_type = "s"
-            if isinstance(value, datetime):
-                cell.number_format = "dd-mm-yyyy hh:mm:ss"
-            if name in ("latitude", "longitude"):
-                cell.number_format = "0.000000"
-        for table in ws.tables.values():
-            from openpyxl.utils.cell import range_boundaries, get_column_letter
-            lo, first, hi, _ = range_boundaries(table.ref)
-            if first == 1:
-                table.ref = f"{get_column_letter(lo)}1:{get_column_letter(hi)}{row}"
-                if table.autoFilter is not None:
-                    table.autoFilter.ref = table.ref
-
-    def flush(self):
-        files = sorted(self.pending.glob("*.json"))[:100]
-        if not files:
-            return 0
-        if not self.path.is_file():
-            raise FileNotFoundError("Excelbestand niet gevonden: " + str(self.path))
-        # Windows Excel maakt dit bestand wanneer de werkmap geopend is.
-        if self.path.with_name("~$" + self.path.name).exists():
-            raise PermissionError("Excelwerkmap staat open. Sluit deze om nieuwe rijen op te slaan")
-        from openpyxl import load_workbook
-        workbook = load_workbook(self.path)
-        temporary = None
-        try:
-            ws = workbook[self.sheet]
-            trackers = workbook["Trackers"]
-            h, th = self.headers(ws), self.headers(trackers)
-            for required in ("meting_id", "tracker_id", "deduplicatie_id", "latitude", "longitude", "ontvangen_op_utc", "gps_fix_op_utc", "gps_geldig"):
-                if required not in h:
-                    raise ValueError("Meetkolom ontbreekt: " + required)
-            existing = {row[h["deduplicatie_id"] - 1] for row in ws.iter_rows(min_row=2, values_only=True)}
-            tracker_map, tracker_ids = {}, set()
-            for row in trackers.iter_rows(min_row=2, values_only=True):
-                tracker_id = row[th["tracker_id"] - 1]
-                eui = row[th["dev_eui"] - 1]
-                if tracker_id in tracker_ids:
-                    raise ValueError("Dubbele tracker-ID in Trackers")
-                if tracker_id:
-                    tracker_ids.add(tracker_id)
-                if eui:
-                    eui = str(eui).upper()
-                    if eui in tracker_map:
-                        raise ValueError("Dubbele DevEUI in Trackers")
-                    tracker_map[eui] = tracker_id
-            done, added = [], 0
-            for file in files:
-                record = json.loads(file.read_text(encoding="utf-8"))
-                key = record["key"]
-                if key in existing:
-                    done.append(file)
+            latest = events[0] if events else None
+            location = next((e for e in events if e[1] and e[2] is not None and e[3] is not None), None)
+            battery = next((e[5] for e in events if e[5] is not None), None)
+            history = [
+                dict(tijd=e[0], plaats="GPS via TTN", lat=e[2], lon=e[3])
+                for e in reversed([e for e in events if e[1] and e[2] is not None and e[3] is not None][:100])
+            ]
+            row_idx = lookup.get(eui)
+            # Ook zonder eerste GPS-fix hoort de bewegingsmelding in de tabel.
+            # De kaart zelf slaat dit punt over totdat er een verse positie is.
+            if row_idx is None:
+                row_idx = ws.max_row + 1
+                lookup[eui] = row_idx
+                values = {
+                    "id": "TTN-" + eui, "devEui": eui, "materiaal": "Niet gekoppeld",
+                    "type": "Onbekend", "project": "Onbekend"
+                }
+            else:
+                values = {}
+            if admin:
+                values.update({"id": admin[0], "devEui": eui,
+                               "materiaal": admin[2], "type": admin[3],
+                               "project": admin[4] or ""})
+            values.update({
+                "locatieNaam": ("Beweging gedetecteerd (TTN)" if latest and
+                                latest[4] == "beweging" else
+                                "GPS via TTN" if latest else "Nog geen TTN-melding"),
+                "laatstBijgewerkt": latest[0] if latest else None,
+                "batterijPct": None,  # ADC-spanning is GEEN betrouwbaar percentage
+                "batterijSpanning": battery,
+            })
+            # Zonder geldige GPS nooit een bestaande positie of historie wissen.
+            if location is not None:
+                values.update({
+                    "lat": location[2],
+                    "lon": location[3],
+                    "historyJson": json.dumps(history, ensure_ascii=False, separators=(",", ":")),
+                })
+            for field, value in values.items():
+                col_idx = headers.index(field) + 1
+                cell = ws.cell(row_idx, col_idx)
+                if cell.value != value:
+                    cell.value = value
+                    changed = True
+        # Projecten die in het admin-dashboard zijn ingevoerd, komen ook in Excel.
+        if "projects" in admin_tables:
+            pws = wb["Projecten"]
+            project_rows = conn.execute(
+                "SELECT project,plaats,lat,lon,radius_km FROM projects ORDER BY project"
+            ).fetchall()
+            if project_rows:
+                old_rows = list(pws.iter_rows(min_row=2, values_only=True))
+                new_rows = [tuple(row) for row in project_rows]
+                if old_rows != new_rows:
+                    if pws.max_row > 1:
+                        pws.delete_rows(2, pws.max_row - 1)
+                    for project_row in new_rows:
+                        pws.append(project_row)
+                    changed = True
+        if changed or not path.exists():
+            if not excel_locked:
+                _save_workbook_atomic(wb, path)
+            else:
+                LOG.warning("Excel-export uitgesteld, maar live websitegegevens worden gepubliceerd")
+        # Browser kan de wijziging via SSE krijgen zonder Excel te downloaden.
+        # Het JSON-bestand is alleen beschikbaar via de ingelogde /api/trackers.
+        snapshot_path = path.with_name("live-trackers.json")
+        if publish_live and (changed or not snapshot_path.exists()):
+            snapshot = []
+            real_euis = set(euis) | set(admin_trackers)  # echte TTN-uplinks of handmatig geregistreerde materialen
+            for row in ws.iter_rows(min_row=2, values_only=True):
+                values = dict(zip(headers, row))
+                if str(values.get("devEui") or "").upper().strip() not in real_euis:
                     continue
-                received = utc(record["received"]).replace(tzinfo=None)
-                eui = record["dev_eui"]
-                tracker_id = tracker_map.get(eui)
-                if not tracker_id:
-                    tracker_id = "TTN-" + eui
-                    if tracker_id in tracker_ids:
-                        raise ValueError("Tracker-ID bestaat al met andere of ontbrekende DevEUI")
-                    self.append_row(trackers, {"tracker_id": tracker_id, "dev_eui": eui,
-                        "netwerkprofiel": "TTN", "in_gebruik_sinds_utc": received, "beheerstatus": "actief"})
-                    tracker_map[eui] = tracker_id
-                    tracker_ids.add(tracker_id)
-                fix = utc(record["gps_time"]).replace(tzinfo=None) if record["gps_time"] else None
-                self.append_row(ws, {"meting_id": "MET-" + key, "tracker_id": tracker_id,
-                    "deduplicatie_id": key, "sessie_id": record["session"], "frame_teller": record["frame"],
-                    "ontvangen_op_utc": received, "gemeten_op_utc": fix, "berichttype": "periodiek",
-                    "gps_fix_op_utc": fix, "gps_geldig": True, "latitude": record["latitude"],
-                    "longitude": record["longitude"], "payload_versie": record["payload_version"],
-                    "decode_status": "ok", "ruwe_payload_hex": record["raw_hex"]})
-                existing.add(key)
-                done.append(file)
-                added += 1
-            if added:
-                if not self.backed_up:
-                    backups = self.base / "backups"
-                    backups.mkdir(exist_ok=True)
-                    backup = backups / (self.path.stem + "_voor_start_" + uuid.uuid4().hex[:10] + ".xlsx")
-                    shutil.copy2(self.path, backup)
-                    self.backed_up = True
-                fd, temporary = tempfile.mkstemp(dir=self.path.parent, suffix=".xlsx")
-                os.close(fd)
-                workbook.save(temporary)
-                # Vervang pas wanneer de volledige werkmap succesvol is geschreven.
-                os.replace(temporary, self.path)
-            # Pas na geslaagd opslaan weggooien. Herstart dedupliceert tegen Excel.
-            for file in done:
-                file.unlink(missing_ok=True)
-            if added:
-                LOG.info("%d GPS-meting(en) opgeslagen in %s", added, self.path.name)
-            return added
-        finally:
-            workbook.close()
-            if temporary:
-                Path(temporary).unlink(missing_ok=True)
+                raw_history = values.get("historyJson") or "[]"
+                try:
+                    history = json.loads(raw_history) if isinstance(raw_history, str) else []
+                    if not isinstance(history, list):
+                        history = []
+                except ValueError:
+                    history = []
+                last_gps = history[-1].get("tijd") if history else None
+                for column in ("lat", "lon", "batterijPct", "batterijSpanning"):
+                    values[column] = (float(values[column]) if type(values.get(column)) in (int, float) else None)
+                snapshot.append({
+                    "id": str(values.get("id") or ""),
+                    "devEui": str(values["devEui"]),
+                    "materiaal": str(values.get("materiaal") or "Niet gekoppeld"),
+                    "type": str(values.get("type") or "Onbekend"),
+                    "project": str(values.get("project") or "Onbekend"),
+                    "locatieNaam": str(values.get("locatieNaam") or "Onbekend"),
+                    "lat": values["lat"], "lon": values["lon"],
+                    "laatstBijgewerkt": str(values.get("laatstBijgewerkt") or ""),
+                    "laatsteGpsFix": last_gps,
+                    "batterijPct": values["batterijPct"],
+                    "batterijSpanning": values["batterijSpanning"],
+                    "history": history,
+                })
+            project_sheet = wb["Projecten"]
+            ph = [cell.value for cell in project_sheet[1]]
+            projects = []
+            for row in project_sheet.iter_rows(min_row=2, values_only=True):
+                values = dict(zip(ph, row))
+                if not values.get("project"):
+                    continue
+                projects.append({
+                    "project": str(values["project"]),
+                    "plaats": str(values.get("plaats") or values["project"]),
+                    "lat": float(values["lat"]) if type(values.get("lat")) in (int, float) else None,
+                    "lon": float(values["lon"]) if type(values.get("lon")) in (int, float) else None,
+                    "radiusKm": float(values["radiusKm"]) if type(values.get("radiusKm")) in (int, float) else 3.0,
+                })
+            publish_snapshot(snapshot_path, {"version": 1, "projects": projects, "trackers": snapshot})
+        return len(set(euis) | set(admin_trackers)), changed
+    finally:
+        wb.close()
+
+
+def publish_snapshot(path, payload):
+    """Publish a complete browser snapshot atomically after database and Excel sync."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix=".live-trackers-", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as file:
+            json.dump(payload, file, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temporary, path)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def publish_realtime_snapshot(conn, dashboard_path):
+    """Update live site direct uit SQLite; geen Excel-read/write per uplink.
+
+    Bekende project-/materiaalgegevens worden behouden uit de vorige snapshot.
+    De Excel-export wordt los hiervan in een andere thread bijgewerkt.
+    """
+    snapshot_path = Path(dashboard_path).with_name("live-trackers.json")
+    try:
+        previous = json.loads(snapshot_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        previous = {}
+    meta = {
+        str(t.get("devEui") or "").upper(): t
+        for t in previous.get("trackers", [])
+        if isinstance(t, dict) and t.get("devEui")
+    }
+    out = []
+    euis = [r[0] for r in conn.execute(
+        "SELECT DISTINCT dev_eui FROM events ORDER BY dev_eui")]
+    for eui in euis:
+        rows = conn.execute(
+            """SELECT received_at,gps_time,gps_valid,latitude,longitude,
+                      event_type,battery_v FROM events
+               WHERE dev_eui=? ORDER BY received_at DESC,id DESC""",
+            (eui,),
+        ).fetchall()
+        if not rows:
+            continue
+        last = rows[0]
+        fix = next((r for r in rows if r[2] and r[3] is not None
+                    and r[4] is not None), None)
+        battery = next((r[6] for r in rows if r[6] is not None), None)
+        existing = meta.get(eui, {})
+        history = [
+            {"tijd": row[1] or row[0], "plaats": "GPS via TTN",
+             "lat": row[3], "lon": row[4]}
+            for row in reversed([
+                r for r in rows if r[2] and r[3] is not None
+                and r[4] is not None
+            ][:100])
+        ]
+        if not history:
+            history = existing.get("history") or []
+        gps_time = (fix[1] or fix[0]) if fix else existing.get("laatsteGpsFix")
+        lat = fix[3] if fix else existing.get("lat")
+        lon = fix[4] if fix else existing.get("lon")
+        out.append({
+            "id": str(existing.get("id") or "TTN-" + eui),
+            "devEui": eui,
+            "materiaal": str(existing.get("materiaal") or "Niet gekoppeld"),
+            "type": str(existing.get("type") or "Onbekend"),
+            "project": str(existing.get("project") or "Onbekend"),
+            "locatieNaam": ("Beweging gedetecteerd (TTN)"
+                           if last[5] == "beweging" else
+                           "Opstartmelding (TTN)" if last[5] == "opstart"
+                           else "GPS via TTN"),
+            "lat": lat, "lon": lon,
+            "laatstBijgewerkt": last[0],
+            "laatsteGpsFix": gps_time,
+            "batterijPct": None,  # ongekalibreerde spanning != batterijpercentage
+            "batterijSpanning": battery if battery is not None
+                               else existing.get("batterijSpanning"),
+            "history": history,
+        })
+    payload = {"version": 1, "projects": previous.get("projects") or [],
+               "trackers": out}
+    # Geen SSE-notificatie als data ongewijzigd is.
+    if payload != previous:
+        publish_snapshot(snapshot_path, payload)
+        LOG.info("LIVE JSON bijgewerkt: %d tracker(s) (geen Excel-herlezing)",
+                 len(out))
+    return len(out)
+
+
+def migrate_legacy_excel(conn, source_path):
+    """Importeer alleen echte gedecodeerde metingen; laat alle demogegevens weg."""
+    from openpyxl import load_workbook
+    source_path = Path(source_path)
+    if not source_path.exists():
+        return 0
+    wb = load_workbook(source_path, read_only=True, data_only=True)
+    try:
+        trackers = wb["Trackers"]
+        tr = iter(trackers.values)
+        names = [str(x or "") for x in next(tr)]
+        mapping = {}
+        for row in tr:
+            data = dict(zip(names, row))
+            trk = data.get("tracker_id")
+            eui = str(data.get("dev_eui") or "").upper()
+            if trk and re.fullmatch(r"[0-9A-F]{16}", eui):
+                mapping[str(trk)] = eui
+        measured = wb["Metingen"]
+        rows = iter(measured.values)
+        heads = [str(x or "") for x in next(rows)]
+        count = 0
+        for row in rows:
+            m = dict(zip(heads, row))
+            dedup = str(m.get("deduplicatie_id") or "")
+            eui = mapping.get(str(m.get("tracker_id") or ""))
+            received = m.get("ontvangen_op_utc")
+            if not eui or not dedup or dedup.upper().startswith("DEMO") or not received:
+                continue
+            valid = m.get("gps_geldig") in (True, 1)
+            lat = m.get("latitude") if valid else None
+            lon = m.get("longitude") if valid else None
+            try:
+                if valid:
+                    lat, lon = number(lat, 90), number(lon, 180)
+                else:
+                    lat = lon = None
+                record = dict(key=dedup, dev_eui=eui, device_id=str(m.get("tracker_id")),
+                              received=iso(received),
+                              gps_time=iso(m["gps_fix_op_utc"]) if valid and m.get("gps_fix_op_utc") else None,
+                              gps_valid=valid, latitude=lat, longitude=lon,
+                              event_type=str(m.get("berichttype") or "periodiek"),
+                              motion=bool(m.get("beweging") or False),
+                              battery_v=m.get("batterij_v") if type(m.get("batterij_v")) in (float, int) else None,
+                              satellites=m.get("gps_satellieten"),
+                              payload_version=str(m.get("payload_versie") or ""),
+                              f_cnt=m.get("frame_teller"), session=m.get("sessie_id"))
+                count += int(save_event(conn, record))
+            except (ValueError, TypeError, sqlite3.Error) as exc:
+                LOG.warning("Oude meting overgeslagen: %s", exc)
+        return count
+    finally:
+        wb.close()
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", default="config.json")
-    parser.add_argument("--import-uplink", type=Path, help="Een TTN JSON-bericht lokaal importeren")
-    parser.add_argument("--flush", action="store_true", help="Alleen wachtrij verwerken en stoppen")
+    parser.add_argument("--config", type=Path, default=ROOT / "config.json")
+    parser.add_argument("--import-uplink", type=Path)
+    parser.add_argument("--recover-rejected", action="store_true")
+    parser.add_argument("--migrate-excel", action="store_true")
+    parser.add_argument("--sync-dashboard", action="store_true")
+    parser.add_argument("--reset-demo", action="store_true",
+                        help="Verwijder demo-rijen expliciet NA het maken van een back-up")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
-    config_path = Path(args.config).resolve()
-    config = json.loads(config_path.read_text(encoding="utf-8"))
-    receiver = ExcelReceiver(config, config_path.parent)
-    # Eén schrijvend programma op dezelfde laptop; geen netwerkdienst.
-    instance = socket.socket()
+    config = json.loads(args.config.read_text(encoding="utf-8"))
+    db_path = ROOT / config.get("sqlite_path", "gps_tracking.db")
+    dashboard_path = ROOT.parent.parent / "dashboard-demo" / "data" / "trackers.xlsx"
+    rejected = ROOT / "afgekeurd"
+    pending = ROOT / "wachtrij"
+    rejected.mkdir(exist_ok=True)
+    pending.mkdir(exist_ok=True)
+    lock = socket.socket()
     try:
-        instance.bind(("127.0.0.1", int(config.get("instance_port", 45873))))
-    except OSError:
-        raise SystemExit("Het ontvangstprogramma draait al, of instance_port is bezet")
+        lock.bind(("127.0.0.1", int(config.get("instance_port", 45873))))
+    except OSError as exc:
+        raise SystemExit("GPS-ontvanger draait al of instance_port bezet") from exc
+    conn = connect_db(db_path)
     client = None
+    wake = threading.Event()
+    export_wake = threading.Event()
+    shutdown = threading.Event()
+    export_thread = None
     try:
+        if args.migrate_excel:
+            n = migrate_legacy_excel(conn, ROOT / config.get("excel_path", "RM_GPS_database.xlsx"))
+            LOG.info("%d echte metingen uit oude Excel geïmporteerd", n)
         if args.import_uplink:
-            receiver.enqueue(json.loads(args.import_uplink.read_text(encoding="utf-8")))
-        if args.import_uplink or args.flush:
-            while any(receiver.pending.glob("*.json")):
-                receiver.flush()
+            event = json.loads(args.import_uplink.read_text(encoding="utf-8"))
+            record = parse_uplink(event, config["mqtt_username"].split("@", 1)[0])
+            LOG.info("Offline ingelezen: %s, nieuw=%s", record["device_id"], save_event(conn, record))
+        if args.recover_rejected:
+            for file in sorted(rejected.glob("*.json")):
+                try:
+                    record = parse_uplink(json.loads(file.read_text(encoding="utf-8")),
+                                          config["mqtt_username"].split("@", 1)[0])
+                    save_event(conn, record)
+                    archived = rejected / "hersteld"
+                    archived.mkdir(exist_ok=True)
+                    file.replace(archived / file.name)
+                except (ValueError, TypeError, KeyError) as exc:
+                    LOG.warning("Niet herstelbaar: %s: %s", file.name, exc)
+        def drain_pending():
+            done = 0
+            for file in sorted(pending.glob("*.json")):
+                try:
+                    record = parse_uplink(json.loads(file.read_text(encoding="utf-8")),
+                                          config["mqtt_username"].split("@", 1)[0])
+                    save_event(conn, record)
+                    file.unlink()
+                    done += 1
+                except (sqlite3.Error, OSError):
+                    LOG.exception("Wachtrij niet te verwerken; poging volgt")
+                    break
+                except (ValueError, TypeError, KeyError) as exc:
+                    LOG.warning("Wachtrij bevat ongeldig bericht %s: %s", file.name, exc)
+                    file.replace(rejected / file.name)
+            return done
+        drain_pending()
+        sync_dashboard(conn, dashboard_path, reset_demo=args.reset_demo)
+        publish_realtime_snapshot(conn, dashboard_path)
+        if any((args.import_uplink, args.recover_rejected, args.migrate_excel,
+                args.sync_dashboard, args.reset_demo)):
             return
         import paho.mqtt.client as mqtt
         username = config["mqtt_username"]
-        if "VUL_" in username:
-            raise ValueError("Vul mqtt_username in config.json in")
-        api_key = os.environ.get("TTN_API_KEY") or getpass.getpass("TTN API-key (invoer blijft verborgen): ")
+        api_key = os.environ.get("TTN_API_KEY") or getpass.getpass("TTN API-key: ")
         if not api_key.strip():
-            raise ValueError("API-key is leeg")
-        client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="rm-excel-" + uuid.uuid4().hex[:12])
+            raise ValueError("TTN API-key ontbreekt")
+        client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id="rm-gps-" + uuid4().hex[:12])
         client.username_pw_set(username, api_key)
         client.tls_set()
         client.reconnect_delay_set(min_delay=2, max_delay=60)
+        application = username.split("@", 1)[0]
 
         def on_connect(c, userdata, flags, reason_code, properties):
             if reason_code.is_failure:
-                LOG.error("TTN weigert verbinding: %s. Controleer MQTT-instellingen en API-key", reason_code)
+                LOG.error("TTN MQTT verbinding geweigerd: %s", reason_code)
                 return
-            topic = f"v3/{username}/devices/+/up"
-            c.subscribe(topic, qos=0)
-            LOG.info("Verbonden met TTN; luister naar alle trackers in de application")
-
-        def on_message(c, userdata, message):
-            try:
-                event = json.loads(message.payload)
-                record = receiver.enqueue(event, username.split("@", 1)[0])
-                LOG.info("Ontvangen: %s: %.6f, %.6f", record["device_id"], record["latitude"], record["longitude"])
-            except (ValueError, TypeError, AttributeError, KeyError) as exc:
-                LOG.warning("GPS-bericht niet verwerkt: %s", exc)
-                # Bewaar het originele bericht lokaal voor diagnose of latere herimport.
-                try:
-                    (receiver.rejected / (uuid.uuid4().hex + ".json")).write_bytes(message.payload)
-                except OSError:
-                    LOG.exception("Afgekeurd bericht kon niet worden bewaard")
-            except OSError:
-                LOG.exception("Ontvangst kon niet lokaal worden bewaard. Controleer schijfruimte")
-
-        def on_disconnect(c, userdata, flags, reason_code, properties):
-            LOG.warning("MQTT-verbinding verbroken; automatische herverbinding volgt zolang het programma draait")
+            result, _ = c.subscribe("v3/" + username + "/devices/+/up", qos=0)
+            LOG.info("TTN verbonden: subscribe-resultaat=%s", result)
 
         def on_subscribe(c, userdata, mid, reason_codes, properties):
-            if any(code.is_failure for code in reason_codes):
-                LOG.error("TTN heeft het abonnement geweigerd. Controleer username en rechten van de API-key")
-            else:
-                LOG.info("TTN-abonnement bevestigd; wacht op GPS-uplinks")
+            LOG.info("TTN abonnement: %s", "OK" if all(not x.is_failure for x in reason_codes) else "MISLUKT")
 
-        client.on_connect, client.on_message, client.on_disconnect = on_connect, on_message, on_disconnect
+        def on_message(c, userdata, message):
+            LOG.info("TTN uplink ontvangen (%d bytes)", len(message.payload))
+            try:
+                event = json.loads(message.payload)
+                record = parse_uplink(event, application)
+            except (ValueError, TypeError, KeyError, json.JSONDecodeError) as exc:
+                LOG.warning("Afgekeurde TTN uplink: %s", exc)
+                (rejected / (uuid4().hex + ".json")).write_bytes(message.payload)
+                return
+            try:
+                # DB-writer is de hoofdthread: sla eerst de ruwe uplink in een wachtrij op.
+                dest = pending / (uuid4().hex + ".json")
+                fd, temp = tempfile.mkstemp(dir=pending, suffix=".tmp")
+                try:
+                    with os.fdopen(fd, "wb") as stream:
+                        stream.write(message.payload)
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                    os.replace(temp, dest)
+                finally:
+                    Path(temp).unlink(missing_ok=True)
+                delay = (datetime.now(timezone.utc) - utc(record["received"])).total_seconds()
+                LOG.info("TTN ontvangen: %s type=%s GPS=%s; TTN->Python=%.1fs (wachtrij)",
+                         record["device_id"], record["event_type"],
+                         record["gps_valid"], delay)
+                wake.set()
+            except OSError:
+                LOG.exception("TTN-uplink kon niet worden opgeslagen")
+        client.on_connect = on_connect
         client.on_subscribe = on_subscribe
+        client.on_message = on_message
         client.connect_async(config["mqtt_host"], int(config.get("mqtt_port", 8883)), 60)
         client.loop_start()
-        interval = max(1, float(config.get("flush_interval_seconds", 5)))
-        LOG.info("Ontvangstprogramma gestart. Excel: %s. Stoppen met Ctrl+C", receiver.path)
-        while True:
+        def export_loop():
+            # Eigen SQLite-verbinding: zware openpyxl I/O mag LIVE nooit blokkeren.
+            export_db = connect_db(db_path)
             try:
-                receiver.flush()
-            except (OSError, ValueError, KeyError) as exc:
-                LOG.warning("Nog niet opgeslagen: %s. Ontvangen berichten blijven in wachtrij", exc)
-            time.sleep(interval)
+                while not shutdown.is_set():
+                    notified = export_wake.wait(timeout=60)
+                    export_wake.clear()
+                    if shutdown.is_set():
+                        break
+                    if notified:
+                        # Uplinks kort na elkaar worden samengevoegd tot één Excel-write.
+                        shutdown.wait(3.0)
+                        export_wake.clear()
+                    if shutdown.is_set():
+                        break
+                    try:
+                        count, changed = sync_dashboard(
+                            export_db, dashboard_path, publish_live=False)
+                        if changed:
+                            LOG.info("Excel-export klaar: %d tracker(s)", count)
+                    except (OSError, sqlite3.Error, ValueError):
+                        LOG.exception("Excel-export mislukt; live data blijft werken")
+            finally:
+                export_db.close()
+
+        export_thread = threading.Thread(target=export_loop, daemon=True,
+                                         name="rm-excel-export")
+        export_thread.start()
+        LOG.info("Ontvanger gestart: TTN -> SQLite -> DIRECT live API; Excel asynchroon")
+        wake.set()  # oude wachtrij bij opstarten verwerken
+        last_healthcheck = time.monotonic()
+        while True:
+            wake.wait(timeout=10.0)
+            wake.clear()
+            try:
+                new_events = drain_pending()
+                if new_events:
+                    count = publish_realtime_snapshot(conn, dashboard_path)
+                    export_wake.set()
+                    LOG.info("TTN -> LIVE verwerkt: %d bericht(en), %d tracker(s)",
+                             new_events, count)
+                elif time.monotonic() - last_healthcheck >= 60:
+                    # Herstel/reconcile bij eventuele gemiste bestandsevents.
+                    publish_realtime_snapshot(conn, dashboard_path)
+                    last_healthcheck = time.monotonic()
+            except (OSError, sqlite3.Error, ValueError, PermissionError):
+                LOG.exception("Live-verwerking mislukt; opgeslagen wachtrij blijft behouden")
     except KeyboardInterrupt:
-        LOG.info("Gestopt. Nog niet opgeslagen berichten blijven in wachtrij")
+        LOG.info("Ontvanger gestopt")
     finally:
+        shutdown.set()
+        export_wake.set()
         if client:
             client.disconnect()
             client.loop_stop()
-        instance.close()
+        if export_thread:
+            export_thread.join(timeout=3)
+        conn.close()
+        lock.close()
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except (OSError, ValueError, KeyError) as exc:
-        raise SystemExit("Start mislukt: " + str(exc))
+    main()

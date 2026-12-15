@@ -1,0 +1,48 @@
+name: GPS pipeline tests
+
+on:
+  push:
+    branches:
+      - fix/gps-motion-ttn-pipeline
+  pull_request:
+    paths:
+      - 'Hardware/data/**'
+      - 'Hardware/tests/**'
+      - '.github/workflows/test-gps-pipeline.yml'
+
+jobs:
+  python-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install dependencies
+        run: python -m pip install -r Hardware/data/requirements.txt
+      - name: Run unit tests
+        run: python -m unittest discover -s Hardware/tests -p "test_*.py" -v
+      - name: Compile Python
+        run: python -m compileall -q Hardware/data
+      - name: Check dashboard JavaScript syntax (no CSS changes)
+        run: |
+          node --check dashboard-demo/server.js
+          node --check dashboard-demo/app.js
+          node --check dashboard-demo/live-data.js
+          node --check dashboard-demo/db.js
+          node --check dashboard-demo/add-admin.js
+          node --check dashboard-demo/tracker-usb.js
+          node --check dashboard-demo/migrate-legacy-db.js
+      - name: Unified database integration test
+        run: node --test dashboard-demo/test-integration.js
+      - name: Install Node dependencies (dashboard HTTP integration)
+        run: npm ci --prefix dashboard-demo
+      - name: Test retrying Heltec USB identity handshake
+        run: node --test dashboard-demo/test-tracker-usb.js
+      - name: Test local admin provisioning
+        run: node --test dashboard-demo/test-admin-cli.js
+      - name: Boot the dashboard and check secure API routes
+        run: node --test dashboard-demo/test-server.js

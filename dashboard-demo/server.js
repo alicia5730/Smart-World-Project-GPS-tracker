@@ -5,12 +5,30 @@ const crypto = require('crypto');
 const QRCode = require('qrcode');
 const db = require('./db');
 
-const PORT = process.env.PORT || 8080;
-const INITIAL_ADMIN_PHONE = '0683143242';
-const CONFIG_PATH = path.join(__dirname, '.auth-config.json');
+const PORT = process.env.PORT !== undefined ? Number(process.env.PORT) : 8080;
+const HOST = process.env.HOST || '127.0.0.1'; // bind lokaal; externe hosting vereist HTTPS
+const INITIAL_ADMIN_PHONE = process.env.RM_INITIAL_ADMIN_PHONE || ''; // nieuw account alleen bij expliciete configuratie
+const CONFIG_PATH = process.env.RM_AUTH_CONFIG_PATH
+  ? path.resolve(process.env.RM_AUTH_CONFIG_PATH)
+  : path.join(__dirname, '.auth-config.json');
 const SESSION_COOKIE = 'rm_sso_session';
 const REMEMBER_PHONE_COOKIE = 'rm_remembered_phone';
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000; // 8 uur
+const LIVE_DATA_PATH = path.join(__dirname, "data", "live-trackers.json");
+const sseClients = new Set();
+function notifyLiveClients() {
+  for (const response of sseClients) {
+    try { response.write('event: trackers\\ndata: {}\\n\\n'.replace(/\\n/g, '\n')); }
+    catch (_) { sseClients.delete(response); }
+  }
+}
+
+// Bij een atomische JSON-snapshotvervanging krijgen open dashboards direct een hint.
+// De browser haalt vervolgens alleen JSON op; pagina/kaart blijven intact.
+fs.watchFile(LIVE_DATA_PATH, { interval: 1000 }, (now, before) => {
+  if (now.mtimeMs === before.mtimeMs && now.size === before.size) return;
+  notifyLiveClients();
+});
 const REMEMBER_PHONE_TTL_SEC = 14 * 24 * 60 * 60; // 14 dagen
 
 const MIME_TYPES = {
@@ -19,6 +37,8 @@ const MIME_TYPES = {
   '.js': 'application/javascript; charset=utf-8',
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.webp': 'image/webp',
   '.svg': 'image/svg+xml',
   '.xlsx': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
   '.json': 'application/json; charset=utf-8'
@@ -109,7 +129,27 @@ function loadOrCreateAuthConfig() {
 }
 
 let authConfig = loadOrCreateAuthConfig();
-db.ensureInitialAdmin(INITIAL_ADMIN_PHONE, authConfig.totpSecret, authConfig.isPaired);
+const otpFailures = new Map();
+
+function isLoopback(req) {
+  return ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
+}
+function otpBlocked(req) {
+  const ip = req.socket.remoteAddress || 'unknown';
+  const attempts = (otpFailures.get(ip) || []).filter(t => Date.now() - t < 15 * 60 * 1000);
+  otpFailures.set(ip, attempts);
+  return attempts.length >= 8;
+}
+function otpFailed(req) {
+  const ip = req.socket.remoteAddress || 'unknown';
+  const attempts = (otpFailures.get(ip) || []).filter(t => Date.now() - t < 15 * 60 * 1000);
+  attempts.push(Date.now());
+  otpFailures.set(ip, attempts);
+}
+function otpSucceeded(req) {
+  otpFailures.delete(req.socket.remoteAddress || 'unknown');
+}
+if (INITIAL_ADMIN_PHONE) db.ensureInitialAdmin(INITIAL_ADMIN_PHONE, authConfig.totpSecret, authConfig.isPaired);
 
 function normalizeDutchPhone(raw) {
   return db.normalizeDutchPhone(raw);
@@ -189,7 +229,9 @@ function readJsonBody(req, maxBytes = 16 * 1024) {
 }
 
 const server = http.createServer(async (req, res) => {
-  const urlPath = (req.url || '/').split('?')[0];
+  let urlPath;
+  try { urlPath = decodeURIComponent((req.url || '/').split('?')[0]); }
+  catch (_) { return sendJson(res, 400, { error: 'Ongeldige URL' }); }
 
   // API endpoints
   if (urlPath === '/api/me' && req.method === 'GET') {
@@ -214,6 +256,10 @@ const server = http.createServer(async (req, res) => {
         });
       }
 
+      // TOTP-provisioning bevat een geheim en mag uitsluitend op localhost worden getoond.
+      if (!user.isPaired && !isLoopback(req)) {
+        return sendJson(res, 403, { ok: false, error: 'Eerste Authenticator-koppeling kan alleen via localhost.' });
+      }
       const otpauthUrl = `otpauth://totp/RM%20Verkeerstechniek:${user.phone}?secret=${user.totpSecret}&issuer=RM%20Verkeerstechniek`;
       const needsSetup = !user.isPaired;
       const qrDataUrl = needsSetup ? await QRCode.toDataURL(otpauthUrl, { width: 200, margin: 1 }) : null;
@@ -238,12 +284,17 @@ const server = http.createServer(async (req, res) => {
       if (!user || !user.active) {
         return sendJson(res, 403, { ok: false, error: 'Niet geautoriseerd telefoonnummer.' });
       }
+      if (otpBlocked(req)) {
+        return sendJson(res, 429, { ok: false, error: 'Te veel pogingen. Probeer over 15 minuten opnieuw.' });
+      }
       if (!verifyTotp(user.totpSecret, code)) {
+        otpFailed(req);
         return sendJson(res, 401, {
           ok: false,
           error: 'Ongeldige 6-cijferige code. Controleer je Authenticator-app.'
         });
       }
+      otpSucceeded(req);
 
       db.markUserPairedAndLogin(user.phone);
       db.logAudit({
@@ -280,6 +331,68 @@ const server = http.createServer(async (req, res) => {
       { ok: true },
       { 'Set-Cookie': `${SESSION_COOKIE}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0` }
     );
+  }
+
+  // Class A-downlink naar één Heltec; ontvangst pas na de volgende uplink.
+  const screenMatch = urlPath.match(/^\/api\/trackers\/([A-Fa-f0-9]{16})\/screen$/);
+  if (screenMatch && req.method === 'POST') {
+    const session = parseSessionFromReq(req);
+    if (!session) return sendJson(res, 401, { error: 'Inloggen vereist.' });
+    if (session.role === 'viewer') return sendJson(res, 403, { error: 'Alleen medewerkers en beheerders.' });
+    const eui = screenMatch[1].toUpperCase(), deviceId = db.getTtnDeviceId(eui);
+    if (!deviceId) return sendJson(res, 409, { error: 'Nog geen TTN device ID: wacht op een uplink.' });
+    const app = process.env.TTN_APPLICATION_ID, key = process.env.TTN_DOWNLINK_API_KEY;
+    if (!app || !key) return sendJson(res, 503, { error: 'TTN_APPLICATION_ID of TTN_DOWNLINK_API_KEY ontbreekt.' });
+    try {
+      const body = await readJsonBody(req);
+      if (typeof body.enabled !== 'boolean') return sendJson(res, 400, { error: 'enabled moet boolean zijn.' });
+      const valid = value => /^[a-z0-9](?:[a-z0-9-]{0,34}[a-z0-9])?$/.test(value || '');
+      if (!valid(app) || !valid(deviceId)) return sendJson(res, 400, { error: 'Ongeldige TTN device ID.' });
+      const base = new URL(process.env.TTN_API_BASE || 'https://eu1.cloud.thethings.network');
+      if (base.protocol !== 'https:' || base.username || base.password || base.pathname !== '/' ||
+          base.search || base.hash) return sendJson(res, 400, { error: 'Ongeldige TTN API-host.' });
+      const endpoint = new URL('/api/v3/as/applications/' + app + '/devices/' + deviceId + '/down/push', base);
+      const response = await fetch(endpoint, { method:'POST',
+        headers:{Authorization:'Bearer ' + key, 'Content-Type':'application/json'},
+        body:JSON.stringify({downlinks:[{f_port:3,frm_payload:body.enabled?'0QE=':'0QA=',priority:'NORMAL',confirmed:false}]}),
+        signal:AbortSignal.timeout(10000) });
+      if (!response.ok) return sendJson(res, 502, { error:'TTN API HTTP '+response.status+'. Controleer API-rechten en regio.' });
+      db.logAudit({actorPhone:session.phone,actorName:session.name,action:'SCREEN_REQUEST',
+        details:eui+': '+(body.enabled?'30 sec tonen':'uit')});
+      return sendJson(res, 202, { ok:true,queued:true,note:'TTN-wachtrij; pas na volgende uplink, geen apparaatbevestiging.' });
+    } catch (error) {
+      return sendJson(res, 502, { error:'TTN-schermverzoek mislukt; controleer instellingen en verbinding.' });
+    }
+  }
+
+  // Dezelfde centrale SQLite-database als Python. De live snapshot bevat
+  // geregistreerde materialen én TTN-devices die nog niet gekoppeld zijn.
+  if (urlPath === '/api/trackers/unregistered' && req.method === 'GET') {
+    const session = parseSessionFromReq(req);
+    if (!session) return sendJson(res, 401, { error: 'Inloggen vereist' });
+    if (session.role === 'viewer') return sendJson(res, 403, { error: 'Alleen beheerders en medewerkers' });
+    return sendJson(res, 200, { ok: true, trackers: db.getUnregisteredTrackers() });
+  }
+  if (urlPath === '/api/trackers' && req.method === 'GET') {
+    if (!parseSessionFromReq(req)) return sendJson(res, 401, { error: 'Inloggen vereist' });
+    return sendJson(res, 200, db.getLiveSnapshot());
+  }
+
+  if (urlPath === '/api/live' && req.method === 'GET') {
+    if (!parseSessionFromReq(req)) return sendJson(res, 401, { error: 'Inloggen vereist' });
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      'Connection': 'keep-alive',
+      'X-Accel-Buffering': 'no'
+    });
+    res.write('retry: 3000\n\n');
+    sseClients.add(res);
+    const ping = setInterval(() => {
+      if (!res.destroyed) res.write(': keepalive\n\n');
+    }, 25000);
+    req.on('close', () => { clearInterval(ping); sseClients.delete(res); });
+    return;
   }
 
   // Admin API: Telefoonnummers & gebruikers beheren
@@ -407,6 +520,7 @@ const server = http.createServer(async (req, res) => {
         action: 'EXCEL_IMPORT',
         details: `Excel geïmporteerd (${result.projectsCount} projecten, ${result.trackersCount} trackers)`
       });
+      notifyLiveClients();
       return sendJson(res, 200, { ok: true, ...result });
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
@@ -427,6 +541,7 @@ const server = http.createServer(async (req, res) => {
         action: 'PROJECT_CREATED',
         details: `Project ${created.project} (${created.projectNumber}) aangemaakt`
       });
+      notifyLiveClients();
       return sendJson(res, 201, { ok: true, project: created });
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
@@ -448,6 +563,7 @@ const server = http.createServer(async (req, res) => {
         action: 'PROJECT_UPDATED',
         details: `Project ${updated.project} (${updated.projectNumber}) bijgewerkt — status: ${updated.status}`
       });
+      notifyLiveClients();
       return sendJson(res, 200, { ok: true, project: updated });
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
@@ -468,6 +584,7 @@ const server = http.createServer(async (req, res) => {
         action: 'TRACKER_CREATED',
         details: `Materiaal ${created.materiaal} (${created.devEui}) geregistreerd${created.project ? ` op ${created.project}` : ''}`
       });
+      notifyLiveClients();
       return sendJson(res, 201, { ok: true, tracker: created });
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
@@ -491,47 +608,17 @@ const server = http.createServer(async (req, res) => {
         action: 'TRACKER_ASSIGNED',
         details: `Materiaal ${trackerId} ${updated.project ? `gekoppeld aan ${updated.project}` : 'ontkoppeld'}`
       });
+      notifyLiveClients();
       return sendJson(res, 200, { ok: true, ...updated });
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
     }
   }
 
-  // LoRaWAN Webhook (ondersteunt zowel JSON als TTN v3 10-byte base64 payload)
+  // Oude onbeveiligde webhook uit main mag nooit de live historie vervuilen.
+  // Uplinks worden door de TTN MQTT-ontvanger geverifieerd en gededupliceerd.
   if (urlPath === '/api/lorawan/uplink' && req.method === 'POST') {
-    try {
-      const body = await readJsonBody(req, 64 * 1024);
-      const devEui = body.devEui || body?.end_device_ids?.dev_eui;
-      let lat = body.lat;
-      let lon = body.lon;
-      let batterijPct = body.batterijPct;
-
-      const frmPayload = body?.uplink_message?.frm_payload;
-      if (frmPayload && (lat == null || lon == null)) {
-        const buf = Buffer.from(frmPayload, 'base64');
-        if (buf.length >= 9) {
-          const rawLat = buf.readInt32BE(0) / 1e6;
-          const rawLon = buf.readInt32BE(4) / 1e6;
-          if (!(rawLat === 0 && rawLon === 0)) {
-            lat = rawLat;
-            lon = rawLon;
-          }
-          batterijPct = buf.readUInt8(8);
-        }
-      }
-
-      const saved = db.recordUplink({
-        devEui,
-        lat,
-        lon,
-        batterijPct,
-        batterijSpanning: body.batterijSpanning,
-        locatieNaam: body.locatieNaam
-      });
-      return sendJson(res, 200, { ok: true, ...saved });
-    } catch (err) {
-      return sendJson(res, 400, { ok: false, error: err.message });
-    }
+    return sendJson(res, 410, { ok: false, error: 'Gebruik de beveiligde TTN MQTT-ontvanger; oude webhook uitgeschakeld.' });
   }
 
   // Bescherm het Excel-databestand achter de SSO-sessie
@@ -542,29 +629,34 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  // Statische bestanden serveren (blokkeer config & SQLite databasebestanden)
-  const safePath = urlPath === '/' ? '/index.html' : urlPath;
-  const filePath = path.normalize(path.join(__dirname, safePath));
-  if (
-    !filePath.startsWith(__dirname) ||
-    filePath.endsWith('.auth-config.json') ||
-    filePath.includes('.db')
-  ) {
-    res.writeHead(403);
-    return res.end('Forbidden');
+  // Minimaal toegestane bestanden: nooit SQLite, configuratie of scripts buiten client.
+  const allowedPage = new Set([
+    '/', '/index.html', '/styles.css', '/app.js', '/live-data.js',
+    '/tracker-usb.js', '/favicon.ico'
+  ]);
+  const allowedAsset = urlPath.startsWith('/assets/') && /\.(?:svg|png|jpe?g|webp)$/i.test(urlPath);
+  const allowedExcel = urlPath === '/data/trackers.xlsx';
+  if (!allowedPage.has(urlPath) && !allowedAsset && !allowedExcel) {
+    return sendJson(res, 404, { error: 'Niet gevonden' });
   }
-
+  if (urlPath === '/data/trackers.xlsx' && !parseSessionFromReq(req)) {
+    return sendJson(res, 401, { error: 'Inloggen vereist om trackerdata te openen.' });
+  }
+  const safePath = urlPath === '/' ? '/index.html' : urlPath;
+  const filePath = path.resolve(__dirname, '.' + safePath);
+  if (!filePath.startsWith(__dirname + path.sep)) {
+    return sendJson(res, 403, { error: 'Niet toegestaan' });
+  }
   fs.readFile(filePath, (err, content) => {
-    if (err) {
-      res.writeHead(404);
-      return res.end('Not found');
-    }
-    const ext = path.extname(filePath).toLowerCase();
-    res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
-    res.end(content);
+    if (err) return sendJson(res, 404, { error: 'Niet gevonden' });
+    res.writeHead(200, {
+      'Content-Type': MIME_TYPES[path.extname(filePath).toLowerCase()] || 'application/octet-stream',
+      'X-Content-Type-Options': 'nosniff'
+    });
+    return res.end(content);
   });
 });
 
-server.listen(PORT, () => {
-  console.log(`RM Verkeerstechniek Dashboard + gratis TOTP SSO draait op http://localhost:${PORT}`);
+server.listen(PORT, HOST, () => {
+  console.log(`RM Verkeerstechniek Dashboard + TOTP SSO draait op http://${HOST}:${server.address().port}`);
 });

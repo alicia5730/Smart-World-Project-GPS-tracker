@@ -129,12 +129,12 @@ const kpiCards = document.querySelectorAll('.kpi-card');
 
 function formatDateTime(isoString) {
   if (!isoString) return 'Nog geen contact';
-  return new Date(isoString).toLocaleString('nl-NL', {
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit'
+  const date = new Date(isoString);
+  if (Number.isNaN(date.getTime())) return 'Onbekend tijdstip';
+  return date.toLocaleString('nl-NL', {
+    timeZone: 'Europe/Amsterdam',
+    day: '2-digit', month: '2-digit', year: 'numeric',
+    hour: '2-digit', minute: '2-digit'
   });
 }
 
@@ -654,14 +654,14 @@ function exportToCsv() {
         t.project || 'Niet toegewezen',
         t.id,
         t.devEui,
-        t.hasGps ? t.locatieNaam : 'Locatie onbekend',
-        t.hasGps ? Number(t.lat).toFixed(6).replace('.', ',') : '',
-        t.hasGps ? Number(t.lon).toFixed(6).replace('.', ',') : '',
-        t.afstandKm != null ? t.afstandKm.toFixed(2).replace('.', ',') : '',
+        t.hasGps ? (t.locatieNaam || 'Locatie onbekend') : 'Locatie onbekend',
+        t.hasGps && t.lat != null && Number.isFinite(Number(t.lat)) ? Number(t.lat).toFixed(6).replace('.', ',') : '',
+        t.hasGps && t.lon != null && Number.isFinite(Number(t.lon)) ? Number(t.lon).toFixed(6).replace('.', ',') : '',
+        t.afstandKm != null && Number.isFinite(Number(t.afstandKm)) ? Number(t.afstandKm).toFixed(2).replace('.', ',') : '',
         formatDateTime(t.laatstBijgewerkt),
-        t.batterijPct != null ? t.batterijPct : '',
-        t.batterijPct != null ? estimateBatteryDays(t.batterijPct) : '',
-        t.batterijSpanning != null ? Number(t.batterijSpanning).toFixed(2).replace('.', ',') : '',
+        t.batterijPct != null && Number.isFinite(Number(t.batterijPct)) ? Number(t.batterijPct) : '',
+        t.batterijPct != null && Number.isFinite(Number(t.batterijPct)) ? estimateBatteryDays(Number(t.batterijPct)) : '',
+        t.batterijSpanning != null && Number.isFinite(Number(t.batterijSpanning)) ? Number(t.batterijSpanning).toFixed(2).replace('.', ',') : '',
         (STATUS_META[t.status] || STATUS_META.ok).label,
         t.melding
       ]
@@ -819,8 +819,6 @@ async function loadWorkbookFromArrayBuffer(buffer) {
 
   const trackersSheetName = wb.Sheets['Trackers'] ? 'Trackers' : wb.SheetNames[0];
   const rawTrackers = XLSX.utils.sheet_to_json(wb.Sheets[trackersSheetName]);
-  const nowMs = Date.now();
-
   const parsedTrackers = rawTrackers.map((r, idx) => {
     const item = {
       id: String(r.id || `RM-TRK-${String(idx + 1).padStart(4, '0')}`),
@@ -829,11 +827,12 @@ async function loadWorkbookFromArrayBuffer(buffer) {
       type: String(r.type || 'Bord'),
       project: String(r.project || 'Onbekend'),
       locatieNaam: String(r.locatieNaam || 'Onbekend'),
-      lat: Number(r.lat),
-      lon: Number(r.lon),
-      laatstBijgewerkt: r.laatstBijgewerkt || new Date(nowMs).toISOString(),
-      batterijPct: Number(r.batterijPct ?? 100),
-      batterijSpanning: Number(r.batterijSpanning ?? 3.6)
+      // Import mag geen live contact, GPS-fix of batterijstatus verzinnen.
+      lat: r.lat == null || r.lat === '' ? null : Number(r.lat),
+      lon: r.lon == null || r.lon === '' ? null : Number(r.lon),
+      laatstBijgewerkt: r.laatstBijgewerkt || null,
+      batterijPct: r.batterijPct == null || r.batterijPct === '' ? null : Number(r.batterijPct),
+      batterijSpanning: r.batterijSpanning == null || r.batterijSpanning === '' ? null : Number(r.batterijSpanning)
     };
     item.history = parseHistory(r.historyJson, item);
     return item;
@@ -850,7 +849,7 @@ async function loadWorkbookFromArrayBuffer(buffer) {
     throw new Error(err.error || `HTTP ${saveRes.status}`);
   }
 
-  await applyDataset(parsedProjects, parsedTrackers);
+  await loadFromDatabase();
 }
 
 document.getElementById('btn-import').addEventListener('click', () => {
@@ -872,6 +871,10 @@ excelFileInput.addEventListener('change', async (e) => {
 });
 
 async function loadFromDatabase() {
+  if (typeof window.rmLiveRefresh === 'function') {
+    await window.rmLiveRefresh();
+    return;
+  }
   showDataBanner('Trackerdata wordt geladen uit SQLite-database...');
   try {
     const response = await fetch('/api/data');
@@ -969,10 +972,9 @@ function enterDashboard(user) {
   appShell.classList.remove('hidden');
   setTimeout(() => map.invalidateSize(), 50);
 
-  if (!dataLoaded) {
-    dataLoaded = true;
-    loadFromDatabase();
-  }
+  if (window.rmLiveStart) window.rmLiveStart();
+  if (window.rmTrackerDiscoveryStart && !isViewer) window.rmTrackerDiscoveryStart();
+  dataLoaded = true;
 }
 
 async function startAuth(isRememberedAuto = false) {
@@ -1074,6 +1076,9 @@ otpDigits.forEach((input, idx) => {
 });
 
 function showLoginScreen() {
+  if (window.rmLiveStop) window.rmLiveStop();
+  if (window.rmTrackerDiscoveryStop) window.rmTrackerDiscoveryStop();
+  dataLoaded = false;
   appShell.classList.add('hidden');
   loginScreen.classList.remove('hidden');
   clearLoginMessages();
@@ -1370,6 +1375,19 @@ function openProjectManageModal(projectName) {
   renderProjectManageContent();
   openModal('project-manage-modal');
 }
+
+        document.getElementById('btn-logout').addEventListener('click', async () => {
+          await fetch('/api/auth/logout', { method: 'POST' });
+          activePhone = '';
+          clearLoginMessages();
+          qrSetupBox.classList.add('hidden');
+          loginOtpForm.classList.add('hidden');
+          loginPhoneForm.classList.remove('hidden');
+          loginPhoneInput.value = '';
+          if (window.rmLiveStop) window.rmLiveStop();
+          appShell.classList.add('hidden');
+          loginScreen.classList.remove('hidden');
+        });
 
 async function assignMaterial(trackerId, targetProject, note) {
   projManageError.classList.add('hidden');

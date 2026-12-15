@@ -645,19 +645,23 @@ void LoRaWanClass::join()
 
 void LoRaWanClass::send()
 {
-	if( nextTx == true )
-	{
-		MibRequestConfirm_t mibReq;
-		mibReq.Type = MIB_DEVICE_CLASS;
-		LoRaMacMibGetRequestConfirm( &mibReq );
+    (void)sendIfReady(); // Preserve existing API for all other Heltec sketches.
+}
 
-		if(loraWanClass != mibReq.Param.Class)
-		{
-			mibReq.Param.Class = loraWanClass;
-			LoRaMacMibSetRequestConfirm( &mibReq );
-		}
-		nextTx = SendFrame( );
-	}
+bool LoRaWanClass::sendIfReady()
+{
+    if (!nextTx) return false; // Radio still busy, do NOT drop the event.
+    MibRequestConfirm_t mibReq = {};
+    mibReq.Type = MIB_DEVICE_CLASS;
+    LoRaMacMibGetRequestConfirm(&mibReq);
+    if (loraWanClass != mibReq.Param.Class) {
+        mibReq.Param.Class = loraWanClass;
+        LoRaMacMibSetRequestConfirm(&mibReq);
+    }
+    // SendFrame(): false = LoRaMacMcpsRequest accepted, true = rejected.
+    const bool rejected = SendFrame();
+    nextTx = rejected;
+    return !rejected; // Accepted by MAC; radio/gateway/TTN still unconfirmed.
 }
 
 void LoRaWanClass::cycle(uint32_t dutyCycle)
