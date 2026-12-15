@@ -56,3 +56,13 @@ jobs:
           PID=$!
           trap 'kill $PID 2>/dev/null || true' EXIT
           node scripts/e2e-legacy-import.mjs http://127.0.0.1:8800 || { cat /tmp/worker-migration.log; exit 1; }
+
+  windows-recovery:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Windows recovery SQL quoting regression
+        run: node --test cloudflare/tests/renew-activation.test.mjs
