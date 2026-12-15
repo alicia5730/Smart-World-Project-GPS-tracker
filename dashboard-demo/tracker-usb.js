@@ -48,37 +48,74 @@
     scanButton.disabled = true;
     if (!quiet) setStatus('USB-poort wordt gecontroleerd op RM Heltec-firmware...');
     let reader = null;
-    let timer = null;
+    let writer = null;
+    let probing = null;
+    let stopped = false;
+    let sawSerialOutput = false;
+    let sawOldFirmwareLog = false;
+    let sawV2FirmwareLog = false;
     try {
       await port.open({ baudRate: 115200 });
-      // Openen kan de ESP32 resetten. Geef de firmware gelegenheid te starten.
-      await sleep(1300);
+      // ESP32-S3 (native USB) kan opnieuw opstarten bij COM-openen.
+      // Begin eerst met LEZEN, blijf dan identificatiecommando's aanbieden
+      // terwijl setup(), GNSS en LoRaWAN hun initialisatie doorlopen.
+      await sleep(700);
       if (!port.writable || !port.readable) throw new Error('Geen bruikbare seriële verbinding');
-      const writer = port.writable.getWriter();
-      try {
-        await writer.write(new TextEncoder().encode('RM_IDENTIFY\n'));
-        await sleep(250);
-        await writer.write(new TextEncoder().encode('RM_IDENTIFY\n'));
-      } finally {
-        writer.releaseLock();
-      }
       reader = port.readable.getReader();
-      timer = setTimeout(() => { reader.cancel().catch(() => {}); }, 5500);
-      let text = '';
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        text += new TextDecoder().decode(value);
-        if (text.includes('RM_HELTEC_READY fw=v2')) {
-          setStatus('Heltec Wireless Tracker met RM v2-firmware herkend! Vul nu handmatig de DevEUI in en kies het materiaal en project.');
-          notify('Nieuwe Heltec-tracker via USB herkend. Vul de DevEUI in om hem te registreren.');
-          lastReportedPort = port;
-          formEui.focus();
-          return true;
+      writer = port.writable.getWriter();
+      const decoder = new TextDecoder();
+      const encoder = new TextEncoder();
+      const readUntilIdentified = (async () => {
+        let recent = '';
+        while (!stopped) {
+          const { value, done } = await reader.read();
+          if (done) return false;
+          const chunk = decoder.decode(value, { stream: true });
+          if (chunk) sawSerialOutput = true;
+          recent = (recent + chunk).slice(-5000);
+          if (/RM_HELTEC_READY\s+fw=v2/.test(recent)) return true;
+          if (/RM-GPS v2 USB prototype|BEWEGING: direct TTN melden/.test(recent))
+            sawV2FirmwareLog = true;
+          if (/Start GPS \+ TTN OTAA|GPS gereed:|OTAA, poort 2/.test(recent))
+            sawOldFirmwareLog = true;
         }
-        if (text.length > 8000) text = text.slice(-2000);
+        return false;
+      })();
+      // Herhalen is nodig: een commando bij boot/reset kan verloren gaan.
+      probing = (async () => {
+        for (let attempt = 0; attempt < 12 && !stopped; attempt++) {
+          await writer.write(encoder.encode('RM_IDENTIFY\n'));
+          if (attempt === 2 && !quiet) {
+            setStatus('Heltec wordt gecontroleerd: wacht op USB-opstart en herkenningsantwoord...');
+          }
+          await sleep(1000);
+        }
+      })().catch(error => {
+        if (!stopped) console.warn('RM USB: schrijven naar COM-poort mislukt', error);
+      });
+      const identified = await Promise.race([
+        readUntilIdentified,
+        sleep(14000).then(() => false)
+      ]);
+      stopped = true;
+      if (identified) {
+        setStatus('Heltec met RM v2-firmware herkend! Voer zelf de DevEUI in en kies het materiaal en project.');
+        notify('Nieuwe Heltec-tracker via USB herkend. Vul de DevEUI in om hem te registreren.');
+        lastReportedPort = port;
+        formEui.focus();
+        return true;
       }
-      if (!quiet) setStatus('De COM-poort opent, maar het apparaat antwoordt niet op RM_IDENTIFY. Controleer of de nieuwe RM_GPS_TTN.ino op de Heltec staat.');
+      if (!quiet) {
+        if (sawOldFirmwareLog) {
+          setStatus('USB is verbonden, maar de Heltec draait de oudere GPS-firmware. Upload RM_GPS_TTN.ino uit de nieuwe branch en probeer opnieuw.');
+        } else if (sawV2FirmwareLog) {
+          setStatus('RM v2-logs ontvangen, maar geen RM_IDENTIFY-antwoord. Controleer of de nieuwste firmware met USB-herkenning daadwerkelijk is geüpload.');
+        } else if (sawSerialOutput) {
+          setStatus('De COM-poort ontvangt gegevens, maar niet het RM-herkenningsantwoord. Controleer de juiste Heltec COM-poort en de geüploade firmware.');
+        } else {
+          setStatus('COM-poort geopend, maar helemaal geen seriële gegevens. Controleer Arduino Tools > USB CDC On Boot (indien beschikbaar), kies de Heltec-poort en herstart met RST.');
+        }
+      }
       return false;
     } catch (error) {
       const text = String(error && error.message || error);
@@ -86,8 +123,6 @@
       const readable = busy
         ? 'Kan de COM-poort niet openen. Sluit Arduino Serial Monitor/Plotter, andere seriële tools en eventuele andere dashboardtabbladen. Trek USB los, sluit opnieuw aan en kies opnieuw USB-Heltec zoeken.'
         : 'USB-herkenning mislukt: ' + text + '. Controleer COM-poort, USB-kabel, Windows-driver en browsertoestemming.';
-      // Automatische achtergrondcontrole van eerder toegestane COM-poorten:
-      // laat een bezette poort geen valse "tracker kapot"-melding veroorzaken.
       if (!quiet) setStatus(readable);
       else if (!seenPortErrors.has(port)) {
         console.info('RM USB: automatische COM-controle overgeslagen: ' + readable);
@@ -95,10 +130,18 @@
       }
       return false;
     } finally {
-      clearTimeout(timer);
+      stopped = true;
       if (reader) {
         try { await reader.cancel(); } catch (_) {}
+      }
+      if (probing) {
+        try { await probing; } catch (_) {}
+      }
+      if (reader) {
         try { reader.releaseLock(); } catch (_) {}
+      }
+      if (writer) {
+        try { writer.releaseLock(); } catch (_) {}
       }
       try { await port.close(); } catch (_) {}
       running = false;
