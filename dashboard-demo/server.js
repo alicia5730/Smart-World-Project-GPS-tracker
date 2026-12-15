@@ -4,6 +4,7 @@ const path = require('path');
 const crypto = require('crypto');
 const QRCode = require('qrcode');
 const db = require('./db');
+const ttn = require('./ttn-downlink');
 
 const PORT = process.env.PORT || 8080;
 const INITIAL_ADMIN_PHONE = '0683143242';
@@ -462,6 +463,29 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
+  // Display-aanvraag per tracker. Geen direct on/off: TTN Class A ontvangt pas na uplink.
+  if (urlPath.startsWith('/api/trackers/') && urlPath.endsWith('/screen') && req.method === 'POST') {
+    const session = parseSessionFromReq(req);
+    if (!session) return sendJson(res, 401, { error: 'Inloggen vereist.' });
+    if (session.role === 'viewer') return sendJson(res, 403, { error: 'Geen schrijfrechten.' });
+    try {
+      const trackerId = decodeURIComponent(urlPath.slice('/api/trackers/'.length, -'/screen'.length));
+      const tracker = db.getTtnDeviceForTracker(trackerId);
+      if (!tracker) return sendJson(res, 404, { error: 'Tracker niet gevonden.' });
+      if (!tracker.deviceId) return sendJson(res, 409, {
+        error: 'TTN device ID nog onbekend. Ontvang eerst een TTN uplink met end_device_ids.device_id.'
+      });
+      const body = await readJsonBody(req);
+      if (typeof body.enabled !== 'boolean') return sendJson(res, 400, { error: 'enabled moet true of false zijn.' });
+      const result = await ttn.requestScreen(tracker.deviceId, body.enabled);
+      db.logAudit({ actorPhone: session.phone, actorName: session.name, action: 'SCREEN_DOWNLINK_QUEUED',
+        details: `Schermcommando voor ${trackerId}: ${body.enabled ? 'toon 30 seconden' : 'uit'} (TTN wachtrij)` });
+      return sendJson(res, 202, { ok: true, trackerId, requested: body.enabled, ...result });
+    } catch (error) {
+      return sendJson(res, 502, { ok: false, error: error.message });
+    }
+  }
+
   // US-02: Materiaal + GPS-tracker registreren
   if (urlPath === '/api/trackers' && req.method === 'POST') {
     const session = parseSessionFromReq(req);
@@ -540,6 +564,9 @@ const server = http.createServer(async (req, res) => {
         batterijSpanning: body.batterijSpanning,
         locatieNaam: body.locatieNaam
       });
+      if (body?.end_device_ids?.device_id) {
+        db.setTtnDeviceId(devEui, body.end_device_ids.device_id);
+      }
       return sendJson(res, 200, { ok: true, ...saved });
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
