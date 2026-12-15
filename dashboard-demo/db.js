@@ -687,5 +687,6 @@ module.exports = {
   createTracker,
   assignTrackerToProject,
   importBulk,
-  recordUplink
+  recordUplink,
+  close: () => db.close()
 };
