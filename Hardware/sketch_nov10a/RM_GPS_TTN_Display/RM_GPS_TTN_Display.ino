@@ -42,6 +42,9 @@ static const uint32_t SCREEN_REFRESH_MS = 1800UL;
 static const uint32_t SCREEN_PAGE_MS = 8000UL;
 static const uint32_t BATTERY_REFRESH_MS = 12000UL;
 static const bool USB_TESTMODUS = true; // continuous motion/screen, not low-power
+// A/B GPS troubleshooting: set true to stop TFT SPI/updates; GPS GPIO3 stays HIGH.
+// Compare true/false outdoors, at same place. Never leave TFT off unintentionally.
+static const bool GPS_DIAG_TFT_OFF = false;
 static const uint32_t REPORT_12H = 12UL * 60UL * 60UL * 1000UL;
 static const uint32_t GPS_WAIT_MAX = 180000UL;
 static const uint32_t FOLLOWUP_MIN_GAP = 180000UL; // afzonderlijke GPS-follow-up
@@ -371,6 +374,11 @@ void serialOverview() {
       sensorOK?"OK":"FOUT",motionActive?"JA":"NEE",
       (ttnConfigOK&&deviceState!=DEVICE_STATE_INIT&&joined())?"JA":"NEE",
       (unsigned long)txRequestCount);
+  Serial.printf("GPS DIAG TFT=%s NMEA_CHARS=%lu CHECKSUM_OK=%lu CHECKSUM_FOUT=%lu FIX_ZINNEN=%lu SAT_AGE_MS=%lu\n",
+    GPS_DIAG_TFT_OFF?"UIT":"AAN",
+    (unsigned long)gps.charsProcessed(), (unsigned long)gps.passedChecksum(),
+    (unsigned long)gps.failedChecksum(), (unsigned long)gps.sentencesWithFix(),
+    (unsigned long)(gps.satellites.isValid()?gps.satellites.age():0));
 }
 
 void setup() {
@@ -383,15 +391,20 @@ void setup() {
   // On V1.1, GPIO3 controls BOTH GPS and TFT power.
   pinMode(GPS_POWER,OUTPUT);
   digitalWrite(GPS_POWER,HIGH);
-  display.st7735_init();
-  pinMode(SCREEN_BUTTON_PIN,INPUT_PULLUP);
-  lastPageAt=millis();
-  display.st7735_fill_screen(ST7735_BLACK);
-  displayLine(0,"RM GPS DISPLAY V3",ST7735_CYAN);
-  displayLine(2,TRACKER_NAME,ST7735_YELLOW);
-  displayLine(4,"GPS/TTN START...");
+  // Dec 14 (working GPS-only sketch) starts GPS-UART immediately after GPIO3.
   Serial1.setRxBufferSize(2048);
   Serial1.begin(115200,SERIAL_8N1,GPS_RX,GPS_TX);
+  if(!GPS_DIAG_TFT_OFF) {
+    display.st7735_init();
+    pinMode(SCREEN_BUTTON_PIN,INPUT_PULLUP);
+    lastPageAt=millis();
+    display.st7735_fill_screen(ST7735_BLACK);
+    displayLine(0,"RM GPS DISPLAY V3",ST7735_CYAN);
+    displayLine(2,TRACKER_NAME,ST7735_YELLOW);
+    displayLine(4,"GPS/TTN START...");
+  } else {
+    Serial.println("GPS DIAG: TFT UIT; GPS GPIO3 HIGH; TTN en LIS ongewijzigd.");
+  }
   sensorOK=setupLis();
   if(!sensorOK) Serial.println("LIS2DW12 niet gevonden; bedrading controleren");
   updateBatteryScreen();
@@ -436,8 +449,10 @@ void loop() {
   pollGps();
   checkMovement();
   updateBatteryScreen();
-  pollDisplayButton();
-  drawOverview();
+  if(!GPS_DIAG_TFT_OFF) {
+    pollDisplayButton();
+    drawOverview();
+  }
   serialOverview();
   if(!ttnConfigOK) {delay(10);return;} // screen/GPS work without keys.h
   uint32_t now=millis();

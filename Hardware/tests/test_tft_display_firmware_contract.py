@@ -27,6 +27,15 @@ class TFTContractTests(unittest.TestCase):
         self.assertIn("requestImmediateSend(movementPending ? 2 : 1)", self.src)
         self.assertNotIn("const char *TTN_APP_KEY = \"012345", self.src)
 
+    def test_dec14_gps_uart_order_and_tft_ab_switch(self):
+        self.assertIn("static const bool GPS_DIAG_TFT_OFF = false;", self.src)
+        self.assertLess(self.src.index("Serial1.begin(115200,SERIAL_8N1,GPS_RX,GPS_TX);"),
+                        self.src.index("display.st7735_init();"))
+        self.assertIn("if(!GPS_DIAG_TFT_OFF) {\n    pollDisplayButton();\n    drawOverview();", self.src)
+        self.assertIn("digitalWrite(GPS_POWER,HIGH);", self.src)
+        self.assertNotIn("digitalWrite(GPS_POWER,LOW);", self.src)
+        self.assertIn("CHECKSUM_OK=%lu CHECKSUM_FOUT=%lu", self.src)
+
 if __name__ == "__main__":
     unittest.main()
 
