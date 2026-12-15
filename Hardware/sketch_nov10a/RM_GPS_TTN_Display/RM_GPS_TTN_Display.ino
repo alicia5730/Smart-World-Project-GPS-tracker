@@ -38,6 +38,9 @@ void pollUsbDiscovery();
 // Device label is local to the screen. Dashboard name/project is linked by DevEUI.
 static const char TRACKER_NAME[] = "RM-TRACKER-001";
 static const uint8_t SCREEN_BUTTON_PIN = 0;  // BOOT/PRG (press only after power-on)
+static const uint8_t SCREEN_BACKLIGHT_PIN = 21; // V1.1 TFT only; GPIO3 also powers GPS
+static const uint32_t SCREEN_ON_MS = 30000UL;  // auto-off after local/downlink request
+static const uint8_t SCREEN_DOWNLINK_PORT = 3;
 static const uint8_t SCREEN_PAGES = 4;
 static const uint32_t SCREEN_REFRESH_MS = 1800UL;
 // During the LoRaWAN join the TFT redraws less often to avoid long SPI work
@@ -94,6 +97,20 @@ bool hasSentAny = false;
 // Local TFT overview and diagnostics: never claim TTN/database delivery from Tx request.
 HT_st7735 display;
 bool ttnConfigOK = false, buttonDownBefore = false;
+bool screenRequested = false, screenVisible = false;
+uint32_t screenUntil = 0;
+volatile int8_t pendingScreenCommand = -1;
+
+// FPort 3, D1 01 = 30 sec tonen, D1 00 = uit. Alleen toestand opslaan
+// in LoRaWAN RX callback; TFT/SPI nooit tijdens RX1/RX2 bedienen.
+extern "C" void downLinkDataHandle(McpsIndication_t *message) {
+  if (!message || !message->RxData || message->Port != SCREEN_DOWNLINK_PORT ||
+      message->BufferSize != 2 || message->Buffer[0] != 0xD1 ||
+      message->Buffer[1] > 1) return;
+  pendingScreenCommand = int8_t(message->Buffer[1]);
+}
+
+
 uint8_t screenPage = 0, lastTxReason = 0;
 uint16_t cachedBatteryMv = 0;
 uint32_t lastScreenAt = 0, lastPageAt = 0, lastButtonAt = 0;
@@ -105,6 +122,14 @@ bool lastTtnJoinSeen = false;
 bool tftInitialized = false;
 uint32_t tftJoinedAt = 0;
 void startTftOnce();
+void screenBacklight(bool enabled) {
+  screenVisible = enabled;
+  digitalWrite(SCREEN_BACKLIGHT_PIN, enabled ? HIGH : LOW);
+  if (enabled) {
+    screenUntil = millis() + SCREEN_ON_MS;
+    lastScreenAt = 0;
+  }
+}
 
 int nibble(char c) {
   if (c >= '0' && c <= '9') return c - '0';
@@ -331,13 +356,14 @@ void pollDisplayButton() {
   const uint32_t now = millis();
   const bool down = digitalRead(SCREEN_BUTTON_PIN) == LOW;
   if (down && !buttonDownBefore && uint32_t(now - lastButtonAt) > 250) {
-    screenPage = uint8_t((screenPage + 1) % SCREEN_PAGES);
+    if (!screenVisible) screenRequested = true; // lokaal direct details kunnen openen
+    else screenPage = uint8_t((screenPage + 1) % SCREEN_PAGES);
     lastButtonAt = now;
     lastPageAt = now;
     lastScreenAt = 0;
   }
   buttonDownBefore = down;
-  if (uint32_t(now - lastPageAt) >= SCREEN_PAGE_MS) {
+  if (screenVisible && uint32_t(now - lastPageAt) >= SCREEN_PAGE_MS) {
     screenPage = uint8_t((screenPage + 1) % SCREEN_PAGES);
     lastPageAt = now;
     lastScreenAt = 0;
@@ -425,6 +451,9 @@ void setup() {
   // On V1.1, GPIO3 controls BOTH GPS and TFT power.
   pinMode(GPS_POWER, OUTPUT);
   digitalWrite(GPS_POWER, HIGH);
+  pinMode(SCREEN_BACKLIGHT_PIN, OUTPUT);
+  digitalWrite(SCREEN_BACKLIGHT_PIN, LOW); // standaard scherm uit, GPS blijft aan
+  pinMode(SCREEN_BUTTON_PIN, INPUT_PULLUP);
   // Dec 14 (working GPS-only sketch) starts GPS-UART immediately after GPIO3.
   Serial1.setRxBufferSize(2048);
   Serial1.begin(115200,SERIAL_8N1,GPS_RX,GPS_TX);
@@ -450,14 +479,15 @@ void setup() {
     deviceState = DEVICE_STATE_INIT;
     Serial.println("TTN EU868 OTAA gereed voor join, FPort 2");
   }
-  Serial.println("PRG knop = volgende schermpagina, automatisch iedere 8 sec.");
+  Serial.println("PRG knop = scherm 30 sec tonen / volgende pagina; pagina wisselt iedere 8 sec.");
   Serial.println("TX AANVRAAG != bewezen TTN ontvangst of opslag in SQLite.");
 }
 // Initialize the ST7735 once; never reset GPIO3 to LOW (also powers GNSS).
 void startTftOnce() {
   if(GPS_DIAG_TFT_OFF || tftInitialized) return;
   display.st7735_init();
-  pinMode(SCREEN_BUTTON_PIN,INPUT_PULLUP);
+  digitalWrite(GPS_POWER, HIGH); // TFT en GNSS delen Vext op V1.1
+  digitalWrite(SCREEN_BACKLIGHT_PIN, LOW); // TFT-init mag scherm niet permanent inschakelen
   lastPageAt=millis();
   lastScreenAt=0;
   display.st7735_fill_screen(ST7735_BLACK);
@@ -512,20 +542,31 @@ void loop() {
   pollGps();
   checkMovement();
   updateBatteryScreen();
-  // Keep the first join/uplink RX windows free from full-screen SPI commands.
-  if(!GPS_DIAG_TFT_OFF && !tftInitialized && TFT_START_AFTER_JOIN &&
-     tftJoinedAt && uint32_t(millis()-tftJoinedAt)>=TFT_POST_JOIN_DELAY_MS &&
-     deviceState==DEVICE_STATE_SLEEP && hasSentAny &&
-     uint32_t(millis()-lastSendAt)>=RADIO_BUSY_GAP) {
-    startTftOnce();
+  // De lokale BOOT-knop kan een donker scherm direct 30 seconden tonen.
+  pollDisplayButton();
+  if (pendingScreenCommand >= 0) {
+    const int8_t command = pendingScreenCommand;
+    pendingScreenCommand = -1;
+    screenRequested = command == 1;
+    if (!screenRequested) screenBacklight(false);
+    Serial.printf("TTN SCHERM: %s gevraagd (Class A downlink ontvangen)\\n",
+                  screenRequested ? "30 SEC AAN" : "UIT");
   }
-  // Suppress heavy full-frame redraw around transmit and RX1/RX2 windows.
-  if(!GPS_DIAG_TFT_OFF && tftInitialized &&
-     deviceState==DEVICE_STATE_SLEEP &&
-     (!hasSentAny || uint32_t(millis()-lastSendAt)>=RADIO_BUSY_GAP)) {
-    pollDisplayButton();
-    drawOverview();
+  if (screenVisible && int32_t(millis() - screenUntil) >= 0) {
+    screenRequested = false;
+    screenBacklight(false);
   }
+  // TFT/SPI alleen buiten actieve LoRaWAN TX/RX-vensters.
+  const bool radioSafe = !ttnConfigOK ||
+    (deviceState == DEVICE_STATE_SLEEP &&
+     (!hasSentAny || uint32_t(millis() - lastSendAt) >= RADIO_BUSY_GAP));
+  const bool screenInitAllowed = !TFT_START_AFTER_JOIN || !ttnConfigOK ||
+    (tftJoinedAt && uint32_t(millis()-tftJoinedAt) >= TFT_POST_JOIN_DELAY_MS && hasSentAny);
+  if (!GPS_DIAG_TFT_OFF && screenRequested && radioSafe && screenInitAllowed) {
+    if (!tftInitialized) startTftOnce();
+    if (tftInitialized && !screenVisible) screenBacklight(true);
+  }
+  if (!GPS_DIAG_TFT_OFF && screenVisible && radioSafe) drawOverview();
   serialOverview();
   if (!ttnConfigOK) {
     delay(10);
