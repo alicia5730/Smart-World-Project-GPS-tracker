@@ -255,8 +255,29 @@ void setup() {
   sensorOK=setupLis();
   if(!sensorOK) Serial.println("LIS2DW12 niet gevonden; bedrading controleren");
   Serial.println("RM-GPS v2 USB prototype: beweging = direct, anders elke 12 uur");
+  Serial.println("RM_HELTEC_READY fw=v2");
 }
+// USB/Web Serial identiteitsverificatie zonder DevEUI of OTAA-geheimen.
+void pollUsbDiscovery() {
+  static char cmd[24];
+  static uint8_t n = 0;
+  while (Serial.available()) {
+    const char ch = char(Serial.read());
+    if (ch == '\r' || ch == '\n') {
+      cmd[n] = '\0';
+      if (strcmp(cmd, "RM_IDENTIFY") == 0) {
+        Serial.println("RM_HELTEC_READY fw=v2");
+      }
+      n = 0;
+    } else if (ch >= 32 && ch <= 126) {
+      if (n < sizeof(cmd) - 1) cmd[n++] = ch;
+      else n = 0;
+    }
+  }
+}
+
 void loop() {
+  pollUsbDiscovery();
   pollGps();
   checkMovement();
   uint32_t now=millis();
