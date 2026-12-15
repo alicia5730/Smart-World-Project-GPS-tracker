@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 const base=process.argv[2]||'http://127.0.0.1:8799';
-const bootstrap='B'.repeat(48),webhook='W'.repeat(48);
+const bootstrap='B'.repeat(44),webhook='W'.repeat(42);
 function req(path,{method='GET',body,token,session,auth}={}){
   const headers={};if(body!==undefined)headers['Content-Type']='application/json';
   if(token)headers['Authorization']='Bearer '+token;
