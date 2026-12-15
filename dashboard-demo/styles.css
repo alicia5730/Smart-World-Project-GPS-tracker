@@ -985,3 +985,84 @@ tbody tr.selected {
   min-width: 220px;
   padding: 7px 10px;
 }
+
+/* 6-cijferige OTP-vakjes */
+.otp-boxes {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 4px 0 8px;
+}
+
+.otp-digit {
+  width: 46px;
+  height: 54px;
+  padding: 0 !important;
+  text-align: center;
+  font-size: 1.45rem !important;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0;
+  color: var(--text);
+  background: #f8fafc;
+  border: 2px solid var(--border) !important;
+  border-radius: 10px !important;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease, transform 0.1s ease;
+}
+
+.otp-digit:focus {
+  outline: none;
+  background: #ffffff;
+  border-color: var(--primary) !important;
+  box-shadow: 0 0 0 3px rgba(15, 76, 129, 0.18);
+  transform: translateY(-1px);
+}
+
+.otp-digit.filled {
+  background: #ffffff;
+  border-color: #94a3b8 !important;
+}
+
+.otp-sep {
+  color: var(--muted);
+  font-weight: 700;
+  font-size: 1.1rem;
+  user-select: none;
+}
+
+/* Admin Tabs & Inline Edit */
+.admin-tabs {
+  display: flex;
+  gap: 6px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 10px;
+}
+
+.admin-tab {
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 6px 14px;
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--muted);
+  cursor: pointer;
+  font-family: inherit;
+}
+
+.admin-tab.active {
+  background: var(--primary);
+  color: #ffffff;
+  border-color: var(--primary);
+}
+
+.admin-edit-input {
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-size: 0.8rem;
+  font-family: inherit;
+  width: 145px;
+  background: #ffffff;
+}

@@ -270,9 +270,13 @@ function renderProjectSummary() {
           <td>${pill(s.low_battery, 'low_battery', 'badge-low_battery')}</td>
           <td>${pill(s.offline, 'offline', 'badge-offline')}</td>
           <td>
-            <button class="btn btn-ghost btn-sm btn-manage-proj" data-manage-proj="${proj}" type="button">
-              ⚙ Beheren
-            </button>
+            ${
+              currentUser && currentUser.role === 'viewer'
+                ? '<span class="coords">Alleen lezen</span>'
+                : `<button class="btn btn-ghost btn-sm btn-manage-proj" data-manage-proj="${proj}" type="button">
+                     Beheren
+                   </button>`
+            }
           </td>
         </tr>
       `;
@@ -437,7 +441,7 @@ function renderDetail() {
     detailContent.className = 'detail-empty';
     detailContent.innerHTML =
       trackers.length === 0
-        ? '<p>Nog geen trackerdata geladen. Gebruik <strong>📂 Laad Excel (.xlsx)</strong> om echte gegevens in te laden.</p>'
+        ? '<p>Nog geen trackerdata geladen. Gebruik <strong>Laad Excel (.xlsx)</strong> om echte gegevens in te laden.</p>'
         : '<p>Selecteer een materiaal op de kaart of in de tabel.</p>';
     return;
   }
@@ -524,7 +528,7 @@ function renderDetail() {
     </div>
 
     <button id="btn-focus-map" class="btn btn-secondary" type="button" ${item.hasGps ? '' : 'disabled'}>
-      📍 Centreer kaart op dit materiaal &amp; spoor
+      Centreer kaart op dit materiaal &amp; spoor
     </button>
   `;
 
@@ -879,21 +883,70 @@ async function loadFromDatabase() {
   }
 }
 
-// Gratis Server-Side SSO + TOTP (alleen 0683143242 toegestaan)
+// Gratis Server-Side SSO + TOTP (met 14-dagen onthouden telefoonnummer & Admin-beheer)
+const REMEMBER_STORAGE_KEY = 'rm_remembered_phone_v1';
+const REMEMBER_DAYS_MS = 14 * 24 * 60 * 60 * 1000;
+
 const loginScreen = document.getElementById('login-screen');
 const appShell = document.getElementById('app-shell');
 const loginPhoneForm = document.getElementById('login-phone-form');
 const loginOtpForm = document.getElementById('login-otp-form');
 const loginPhoneInput = document.getElementById('login-phone');
 const loginOtpInput = document.getElementById('login-otp');
+const otpDigits = Array.from(document.querySelectorAll('.otp-digit'));
 const loginError = document.getElementById('login-error');
-const loginSmsToast = document.getElementById('login-sms-toast');
 const qrSetupBox = document.getElementById('qr-setup-box');
 const loginQrImg = document.getElementById('login-qr-img');
 const loginQrSecret = document.getElementById('login-qr-secret');
+const btnAdminUsers = document.getElementById('btn-admin-users');
 
 let activePhone = '';
+let currentUser = null;
 let dataLoaded = false;
+
+function getCookieValue(name) {
+  const match = document.cookie
+    .split(';')
+    .map((c) => c.trim())
+    .find((c) => c.startsWith(`${name}=`));
+  return match ? decodeURIComponent(match.slice(name.length + 1)) : null;
+}
+
+function saveRememberedPhone(phone) {
+  try {
+    localStorage.setItem(
+      REMEMBER_STORAGE_KEY,
+      JSON.stringify({ phone, expiresAt: Date.now() + REMEMBER_DAYS_MS })
+    );
+  } catch {
+    // Negeer opslagfouten
+  }
+}
+
+function getRememberedPhone() {
+  try {
+    const raw = localStorage.getItem(REMEMBER_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed.phone && parsed.expiresAt && Date.now() < parsed.expiresAt) {
+        return parsed.phone;
+      }
+      localStorage.removeItem(REMEMBER_STORAGE_KEY);
+    }
+  } catch {
+    // Negeer parsefouten
+  }
+  return getCookieValue('rm_remembered_phone');
+}
+
+function clearRememberedPhone() {
+  try {
+    localStorage.removeItem(REMEMBER_STORAGE_KEY);
+  } catch {
+    // Negeer
+  }
+  document.cookie = 'rm_remembered_phone=; Path=/; Max-Age=0; SameSite=Lax';
+}
 
 function showLoginError(msg) {
   loginError.textContent = msg;
@@ -902,10 +955,16 @@ function showLoginError(msg) {
 
 function clearLoginMessages() {
   loginError.classList.add('hidden');
-  loginSmsToast.classList.add('hidden');
 }
 
-function enterDashboard(phone) {
+function enterDashboard(user) {
+  currentUser = user;
+  if (user && user.phone) saveRememberedPhone(user.phone);
+  const isViewer = user && user.role === 'viewer';
+  btnAdminUsers.classList.toggle('hidden', !user || user.role !== 'admin');
+  document.getElementById('btn-new-project').classList.toggle('hidden', isViewer);
+  document.getElementById('btn-new-tracker').classList.toggle('hidden', isViewer);
+  document.getElementById('btn-import').classList.toggle('hidden', isViewer);
   loginScreen.classList.add('hidden');
   appShell.classList.remove('hidden');
   setTimeout(() => map.invalidateSize(), 50);
@@ -916,107 +975,187 @@ function enterDashboard(phone) {
   }
 }
 
-  async function startAuth(showQr = false) {
-    clearLoginMessages();
-    try {
-      const res = await fetch('/api/auth/start', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone: activePhone || loginPhoneInput.value, showQr })
-      });
-      const data = await res.json();
-      if (!res.ok || !data.ok) {
+async function startAuth(isRememberedAuto = false) {
+  clearLoginMessages();
+  try {
+    const res = await fetch('/api/auth/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone: activePhone || loginPhoneInput.value })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      if (isRememberedAuto) {
+        clearRememberedPhone();
+        loginPhoneForm.classList.remove('hidden');
+        loginOtpForm.classList.add('hidden');
+      } else {
         showLoginError(data.error || 'Inloggen geweigerd.');
-        return;
       }
-
-        activePhone = data.phone;
-        loginPhoneForm.classList.add('hidden');
-        loginOtpForm.classList.remove('hidden');
-
-        if (data.qrDataUrl) {
-          loginQrImg.src = data.qrDataUrl;
-          loginQrSecret.textContent = data.manualSecret || '';
-          qrSetupBox.classList.remove('hidden');
-        } else {
-          qrSetupBox.classList.add('hidden');
-          loginSmsToast.textContent = `Voer de 6-cijferige code in uit je Authenticator-app voor ${data.phone}.`;
-          loginSmsToast.classList.remove('hidden');
-        }
-
-        loginOtpInput.value = '';
-        loginOtpInput.focus();
-      } catch {
-        showLoginError('Kan geen verbinding maken met de authenticatieserver.');
-      }
+      return;
     }
 
-    loginPhoneForm.addEventListener('submit', (e) => {
-      e.preventDefault();
-      activePhone = loginPhoneInput.value;
-      startAuth(false);
+    activePhone = data.phone;
+    loginPhoneInput.value = data.phone;
+    loginPhoneForm.classList.add('hidden');
+    loginOtpForm.classList.remove('hidden');
+
+    if (data.qrDataUrl) {
+      loginQrImg.src = data.qrDataUrl;
+      loginQrSecret.textContent = data.manualSecret || '';
+      qrSetupBox.classList.remove('hidden');
+    } else {
+      qrSetupBox.classList.add('hidden');
+    }
+
+    clearOtpInputs();
+  } catch {
+    showLoginError('Kan geen verbinding maken met de authenticatieserver.');
+  }
+}
+
+function syncOtpValue() {
+  const code = otpDigits.map((el) => el.value).join('');
+  loginOtpInput.value = code;
+  otpDigits.forEach((el) => el.classList.toggle('filled', el.value.length > 0));
+  return code;
+}
+
+function clearOtpInputs() {
+  otpDigits.forEach((el) => {
+    el.value = '';
+    el.classList.remove('filled');
+  });
+  loginOtpInput.value = '';
+  if (otpDigits[0]) otpDigits[0].focus();
+}
+
+otpDigits.forEach((input, idx) => {
+  input.addEventListener('input', (e) => {
+    const digits = e.target.value.replace(/\D/g, '');
+    if (digits.length > 1) {
+      digits.slice(0, otpDigits.length).split('').forEach((d, i) => {
+        if (otpDigits[i]) otpDigits[i].value = d;
+      });
+      const focusIdx = Math.min(digits.length, otpDigits.length - 1);
+      otpDigits[focusIdx].focus();
+    } else {
+      input.value = digits;
+      if (digits && idx < otpDigits.length - 1) {
+        otpDigits[idx + 1].focus();
+      }
+    }
+    syncOtpValue();
+  });
+
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Backspace' && !input.value && idx > 0) {
+      otpDigits[idx - 1].value = '';
+      otpDigits[idx - 1].focus();
+      syncOtpValue();
+    } else if (e.key === 'ArrowLeft' && idx > 0) {
+      otpDigits[idx - 1].focus();
+    } else if (e.key === 'ArrowRight' && idx < otpDigits.length - 1) {
+      otpDigits[idx + 1].focus();
+    }
+  });
+
+  input.addEventListener('paste', (e) => {
+    e.preventDefault();
+    const pasted = (e.clipboardData || window.clipboardData).getData('text').replace(/\D/g, '').slice(0, 6);
+    if (!pasted) return;
+    pasted.split('').forEach((d, i) => {
+      if (otpDigits[i]) otpDigits[i].value = d;
     });
+    const focusIdx = Math.min(pasted.length, otpDigits.length - 1);
+    otpDigits[focusIdx].focus();
+    syncOtpValue();
+  });
+});
 
-      document.getElementById('login-show-qr').addEventListener('click', () => {
-        startAuth(true);
-      });
+function showLoginScreen() {
+  appShell.classList.add('hidden');
+  loginScreen.classList.remove('hidden');
+  clearLoginMessages();
 
-      loginOtpForm.addEventListener('submit', async (e) => {
-        e.preventDefault();
-        loginError.classList.add('hidden');
-          try {
-            const res = await fetch('/api/auth/verify', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ phone: activePhone, code: loginOtpInput.value.trim() })
-            });
-            const data = await res.json();
-            if (!res.ok || !data.ok) {
-              showLoginError(data.error || 'Ongeldige code.');
-              return;
-            }
-            enterDashboard(data.phone);
-          } catch {
-            showLoginError('Verificatie mislukt door verbindingsfout.');
-          }
-        });
+  const remembered = getRememberedPhone();
+  if (remembered) {
+    activePhone = remembered;
+    loginPhoneInput.value = remembered;
+    startAuth(true);
+  } else {
+    activePhone = '';
+    qrSetupBox.classList.add('hidden');
+    loginOtpForm.classList.add('hidden');
+    loginPhoneForm.classList.remove('hidden');
+    loginPhoneInput.value = '';
+  }
+}
 
-      document.getElementById('login-back').addEventListener('click', () => {
-        clearLoginMessages();
-        activePhone = '';
-        qrSetupBox.classList.add('hidden');
-        loginOtpForm.classList.add('hidden');
-        loginPhoneForm.classList.remove('hidden');
-      });
+loginPhoneForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  activePhone = loginPhoneInput.value;
+  startAuth(false);
+});
 
-        document.getElementById('btn-logout').addEventListener('click', async () => {
-          await fetch('/api/auth/logout', { method: 'POST' });
-          activePhone = '';
-          clearLoginMessages();
-          qrSetupBox.classList.add('hidden');
-          loginOtpForm.classList.add('hidden');
-          loginPhoneForm.classList.remove('hidden');
-          loginPhoneInput.value = '';
-          appShell.classList.add('hidden');
-          loginScreen.classList.remove('hidden');
-        });
+loginOtpForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  loginError.classList.add('hidden');
+  const code = syncOtpValue();
+  if (code.length !== 6) {
+    showLoginError('Vul alle 6 cijfers van je Authenticator-code in.');
+    return;
+  }
+  try {
+    const res = await fetch('/api/auth/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone: activePhone, code })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      showLoginError(data.error || 'Ongeldige code.');
+      return;
+    }
+    enterDashboard({ phone: data.phone, name: data.name, role: data.role });
+  } catch {
+    showLoginError('Verificatie mislukt door verbindingsfout.');
+  }
+});
 
-        // Init: controleer bestaande server-sessie zonder login-scherm te flitsen
-        (async function checkSession() {
-          try {
-            const res = await fetch('/api/me');
-            if (res.ok) {
-              const data = await res.json();
-              if (data.authenticated) {
-                enterDashboard(data.phone);
-                return;
-              }
-            }
-          } catch {
-            // Nog niet ingelogd
-          }
-          loginScreen.classList.remove('hidden');
-        })();
+document.getElementById('login-back').addEventListener('click', () => {
+  clearRememberedPhone();
+  clearLoginMessages();
+  activePhone = '';
+  qrSetupBox.classList.add('hidden');
+  loginOtpForm.classList.add('hidden');
+  loginPhoneForm.classList.remove('hidden');
+  loginPhoneInput.value = '';
+  loginPhoneInput.focus();
+});
+
+document.getElementById('btn-logout').addEventListener('click', async () => {
+  await fetch('/api/auth/logout', { method: 'POST' });
+  currentUser = null;
+  showLoginScreen();
+});
+
+// Init: controleer bestaande server-sessie zonder login-scherm te flitsen
+(async function checkSession() {
+  try {
+    const res = await fetch('/api/me');
+    if (res.ok) {
+      const data = await res.json();
+      if (data.authenticated) {
+        enterDashboard({ phone: data.phone, name: data.name, role: data.role });
+        return;
+      }
+    }
+  } catch {
+    // Nog niet ingelogd
+  }
+  showLoginScreen();
+})();
 
 // ============================================================================
 // US-01, US-02, US-03: Project- en Trackerbeheer
@@ -1158,7 +1297,7 @@ function renderProjectManageContent() {
   document.getElementById('proj-edit-radius').value = proj.radiusKm;
 
   const statusBtn = document.getElementById('btn-toggle-project-status');
-  statusBtn.textContent = proj.status === 'Afgerond' ? '↺ Project heropenen' : '✓ Project afronden';
+  statusBtn.textContent = proj.status === 'Afgerond' ? 'Project heropenen' : 'Project afronden';
 
   const coupled = trackers.filter((t) => t.project === managedProjectName);
   document.getElementById('proj-coupled-count').textContent = coupled.length;
@@ -1315,5 +1454,231 @@ document.getElementById('btn-toggle-project-status').addEventListener('click', a
   } catch (err) {
     projManageError.textContent = `Verbindingsfout: ${err.message}`;
     projManageError.classList.remove('hidden');
+  }
+});
+
+// ============================================================================
+// Admin Dashboard: Telefoonnummers & SSO-gebruikers beheren
+// ============================================================================
+const adminUsersError = document.getElementById('admin-users-error');
+const adminUsersInfo = document.getElementById('admin-users-info');
+const adminUsersList = document.getElementById('admin-users-list');
+const adminUsersCount = document.getElementById('admin-users-count');
+const adminAuditList = document.getElementById('admin-audit-list');
+const adminAuditCount = document.getElementById('admin-audit-count');
+const adminTabUsers = document.getElementById('admin-tab-users');
+const adminTabAudit = document.getElementById('admin-tab-audit');
+const adminTabButtons = document.querySelectorAll('.admin-tab');
+
+function switchAdminTab(tab) {
+  clearAdminMessages();
+  adminTabButtons.forEach((b) => b.classList.toggle('active', b.dataset.adminTab === tab));
+  adminTabUsers.classList.toggle('hidden', tab !== 'users');
+  adminTabAudit.classList.toggle('hidden', tab !== 'audit');
+  if (tab === 'audit') loadAdminAuditLogs();
+  else loadAdminUsers();
+}
+
+adminTabButtons.forEach((btn) => {
+  btn.addEventListener('click', () => switchAdminTab(btn.dataset.adminTab));
+});
+
+document.getElementById('btn-refresh-audit').addEventListener('click', loadAdminAuditLogs);
+
+const ROLE_LABELS = {
+  admin: 'Admin',
+  user: 'Medewerker',
+  viewer: 'Alleen lezen'
+};
+
+async function loadAdminAuditLogs() {
+  try {
+    const res = await fetch('/api/admin/audit-logs');
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      showAdminError(data.error || 'Kon activiteitenlogboek niet laden.');
+      return;
+    }
+    const logs = data.logs || [];
+    adminAuditCount.textContent = logs.length;
+    if (logs.length === 0) {
+      adminAuditList.innerHTML = '<div class="coords">Nog geen activiteiten geregistreerd.</div>';
+      return;
+    }
+    adminAuditList.innerHTML = logs
+      .map(
+        (l) => `
+        <div class="manage-row">
+          <div>
+            <strong>${l.details}</strong>
+            <div class="coords">${l.actorPhone}${l.actorName ? ` (${l.actorName})` : ''} · ${l.action}</div>
+          </div>
+          <span class="coords">${formatDateTime(l.timestamp)}</span>
+        </div>
+      `
+      )
+      .join('');
+  } catch (err) {
+    showAdminError(`Verbindingsfout: ${err.message}`);
+  }
+}
+
+function clearAdminMessages() {
+  adminUsersError.classList.add('hidden');
+  adminUsersInfo.classList.add('hidden');
+}
+
+function showAdminError(msg) {
+  adminUsersError.textContent = msg;
+  adminUsersError.classList.remove('hidden');
+  adminUsersInfo.classList.add('hidden');
+}
+
+function showAdminInfo(msg) {
+  adminUsersInfo.textContent = msg;
+  adminUsersInfo.classList.remove('hidden');
+  adminUsersError.classList.add('hidden');
+}
+
+async function loadAdminUsers() {
+  try {
+    const res = await fetch('/api/admin/users');
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      showAdminError(data.error || 'Kon gebruikers niet laden.');
+      return;
+    }
+
+    const users = data.users || [];
+    adminUsersCount.textContent = users.length;
+    adminUsersList.innerHTML = users
+      .map((u) => {
+        const isSelf = currentUser && u.phone === currentUser.phone;
+        const pairBadge = u.isPaired
+          ? '<span class="badge badge-ok">Authenticator gekoppeld</span>'
+          : '<span class="badge badge-low_battery">1e login: QR-code</span>';
+        const activeBadge = u.active
+          ? ''
+          : '<span class="badge badge-moved">Geblokkeerd</span>';
+        return `
+          <div class="manage-row" data-user-row="${u.phone}">
+            <div>
+              <strong>${u.phone}</strong> ${pairBadge} ${activeBadge}
+              <div class="coords">Laatste login: ${u.lastLoginAt ? formatDateTime(u.lastLoginAt) : 'Nog niet ingelogd'}</div>
+            </div>
+            <div class="manage-row-actions">
+              <input class="admin-edit-input edit-user-name" data-phone="${u.phone}" type="text" value="${(u.name || '').replace(/"/g, '&quot;')}" placeholder="Naam" />
+              <select class="edit-user-role" data-phone="${u.phone}" ${isSelf ? 'disabled' : ''}>
+                <option value="user" ${u.role === 'user' ? 'selected' : ''}>${ROLE_LABELS.user}</option>
+                <option value="viewer" ${u.role === 'viewer' ? 'selected' : ''}>${ROLE_LABELS.viewer}</option>
+                <option value="admin" ${u.role === 'admin' ? 'selected' : ''}>${ROLE_LABELS.admin}</option>
+              </select>
+              <button class="btn btn-primary btn-sm btn-save-user" data-phone="${u.phone}" type="button">Opslaan</button>
+              <button class="btn btn-secondary btn-sm btn-reset-qr" data-phone="${u.phone}" type="button">Reset QR</button>
+              ${
+                !isSelf
+                  ? `<button class="btn btn-ghost btn-sm btn-toggle-active" data-phone="${u.phone}" data-active="${u.active ? '1' : '0'}" type="button">
+                       ${u.active ? 'Blokkeer' : 'Activeer'}
+                     </button>
+                     <button class="btn btn-ghost btn-sm btn-delete-user" data-phone="${u.phone}" type="button" style="color:#dc2626;">
+                       Verwijder
+                     </button>`
+                  : '<span class="coords">(Jouw account)</span>'
+              }
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    adminUsersList.querySelectorAll('.btn-save-user').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const phone = btn.dataset.phone;
+        const nameEl = adminUsersList.querySelector(`.edit-user-name[data-phone="${phone}"]`);
+        const roleEl = adminUsersList.querySelector(`.edit-user-role[data-phone="${phone}"]`);
+        const r = await fetch(`/api/admin/users/${encodeURIComponent(phone)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: nameEl.value, role: roleEl.value })
+        });
+        const d = await r.json();
+        if (!r.ok || !d.ok) return showAdminError(d.error || 'Opslaan mislukt.');
+        showAdminInfo(`Gegevens van ${phone} opgeslagen (${ROLE_LABELS[d.user.role] || d.user.role}).`);
+        loadAdminUsers();
+      });
+    });
+
+    adminUsersList.querySelectorAll('.btn-reset-qr').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const phone = btn.dataset.phone;
+        const r = await fetch(`/api/admin/users/${encodeURIComponent(phone)}/reset-totp`, { method: 'POST' });
+        const d = await r.json();
+        if (!r.ok || !d.ok) return showAdminError(d.error || 'Reset mislukt.');
+        showAdminInfo(`Authenticator voor ${phone} gereset. Bij de volgende login verschijnt een nieuwe QR-code.`);
+        loadAdminUsers();
+      });
+    });
+
+    adminUsersList.querySelectorAll('.btn-toggle-active').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const phone = btn.dataset.phone;
+        const nextActive = btn.dataset.active !== '1';
+        const r = await fetch(`/api/admin/users/${encodeURIComponent(phone)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ active: nextActive })
+        });
+        const d = await r.json();
+        if (!r.ok || !d.ok) return showAdminError(d.error || 'Status wijzigen mislukt.');
+        showAdminInfo(`Telefoonnummer ${phone} is nu ${nextActive ? 'actief' : 'geblokkeerd'}.`);
+        loadAdminUsers();
+      });
+    });
+
+    adminUsersList.querySelectorAll('.btn-delete-user').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const phone = btn.dataset.phone;
+        const r = await fetch(`/api/admin/users/${encodeURIComponent(phone)}`, { method: 'DELETE' });
+        const d = await r.json();
+        if (!r.ok || !d.ok) return showAdminError(d.error || 'Verwijderen mislukt.');
+        showAdminInfo(`Telefoonnummer ${phone} verwijderd.`);
+        loadAdminUsers();
+      });
+    });
+  } catch (err) {
+    showAdminError(`Verbindingsfout: ${err.message}`);
+  }
+}
+
+btnAdminUsers.addEventListener('click', () => {
+  clearAdminMessages();
+  document.getElementById('admin-add-user-form').reset();
+  openModal('admin-users-modal');
+  switchAdminTab('users');
+});
+
+document.getElementById('admin-add-user-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  clearAdminMessages();
+  try {
+    const res = await fetch('/api/admin/users', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        phone: document.getElementById('admin-phone').value,
+        name: document.getElementById('admin-name').value,
+        role: document.getElementById('admin-role').value
+      })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      showAdminError(data.error || 'Toevoegen mislukt.');
+      return;
+    }
+    document.getElementById('admin-add-user-form').reset();
+    showAdminInfo(`Telefoonnummer ${data.user.phone} toegevoegd. Bij eerste login verschijnt automatisch de Authenticator QR-code.`);
+    loadAdminUsers();
+  } catch (err) {
+    showAdminError(`Verbindingsfout: ${err.message}`);
   }
 });

@@ -59,8 +59,29 @@ db.exec(`
     note TEXT
   );
 
+  CREATE TABLE IF NOT EXISTS users (
+    phone TEXT PRIMARY KEY,
+    name TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL DEFAULT 'user',
+    totp_secret TEXT NOT NULL,
+    is_paired INTEGER NOT NULL DEFAULT 0,
+    active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    last_login_at TEXT
+  );
+
+  CREATE TABLE IF NOT EXISTS audit_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    timestamp TEXT NOT NULL,
+    actor_phone TEXT NOT NULL,
+    actor_name TEXT,
+    action TEXT NOT NULL,
+    details TEXT NOT NULL
+  );
+
   CREATE INDEX IF NOT EXISTS idx_history_tracker ON tracker_history(tracker_id, tijd);
   CREATE INDEX IF NOT EXISTS idx_assign_tracker ON project_assignments(tracker_id, assigned_at);
+  CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_logs(timestamp DESC);
 `);
 
 function ensureSchemaUpToDate() {
@@ -485,8 +506,150 @@ function recordUplink({ devEui, lat, lon, batterijPct, batterijSpanning, locatie
   return { trackerId: existing.id, devEui: cleanEui, laatstBijgewerkt: nowIso, hasValidGps };
 }
 
+// Gebruikers- & telefoonnummerbeheer (Admin Dashboard)
+function normalizeDutchPhone(raw) {
+  let digits = String(raw || '').replace(/[\s\-().]/g, '');
+  if (digits.startsWith('+31')) digits = '0' + digits.slice(3);
+  else if (digits.startsWith('0031')) digits = '0' + digits.slice(4);
+  return digits;
+}
+
+function isValidDutchPhone(phone) {
+  return /^0\d{9}$/.test(phone);
+}
+
+function ensureInitialAdmin(phone, totpSecret, isPaired = false) {
+  const clean = normalizeDutchPhone(phone);
+  const existing = db.prepare('SELECT phone FROM users WHERE phone = ?').get(clean);
+  if (existing) return;
+  db.prepare(
+    `INSERT INTO users (phone, name, role, totp_secret, is_paired, active, created_at)
+     VALUES (?, 'Hoofdbeheerder', 'admin', ?, ?, 1, ?)`
+  ).run(clean, totpSecret, isPaired ? 1 : 0, new Date().toISOString());
+}
+
+function getUserByPhone(phone) {
+  const clean = normalizeDutchPhone(phone);
+  const row = db
+    .prepare(
+      `SELECT phone, name, role, totp_secret AS totpSecret, is_paired AS isPaired,
+              active, created_at AS createdAt, last_login_at AS lastLoginAt
+       FROM users WHERE phone = ?`
+    )
+    .get(clean);
+  if (!row) return null;
+  return { ...row, isPaired: Boolean(row.isPaired), active: Boolean(row.active) };
+}
+
+function listUsers() {
+  return db
+    .prepare(
+      `SELECT phone, name, role, is_paired AS isPaired, active,
+              created_at AS createdAt, last_login_at AS lastLoginAt
+       FROM users
+       ORDER BY role ASC, created_at ASC`
+    )
+    .all()
+    .map((u) => ({ ...u, isPaired: Boolean(u.isPaired), active: Boolean(u.active) }));
+}
+
+function normalizeRole(role) {
+  if (role === 'admin' || role === 'viewer') return role;
+  return 'user';
+}
+
+function logAudit({ actorPhone, actorName = '', action, details }) {
+  db.prepare(
+    `INSERT INTO audit_logs (timestamp, actor_phone, actor_name, action, details)
+     VALUES (?, ?, ?, ?, ?)`
+  ).run(new Date().toISOString(), String(actorPhone || 'systeem'), String(actorName || ''), String(action), String(details));
+}
+
+function listAuditLogs(limit = 100) {
+  const safeLimit = Math.max(1, Math.min(500, Number(limit) || 100));
+  return db
+    .prepare(
+      `SELECT id, timestamp, actor_phone AS actorPhone, actor_name AS actorName, action, details
+       FROM audit_logs
+       ORDER BY id DESC
+       LIMIT ?`
+    )
+    .all(safeLimit);
+}
+
+function createUser({ phone, name, role, totpSecret }) {
+  const clean = normalizeDutchPhone(phone);
+  if (!isValidDutchPhone(clean)) {
+    throw new Error('Voer een geldig Nederlands telefoonnummer in (10 cijfers, bijv. 0612345678).');
+  }
+  const dup = db.prepare('SELECT phone FROM users WHERE phone = ?').get(clean);
+  if (dup) throw new Error(`Telefoonnummer ${clean} bestaat al.`);
+
+  const cleanName = String(name || '').trim() || 'Medewerker';
+  const cleanRole = normalizeRole(role);
+  const createdAt = new Date().toISOString();
+
+  db.prepare(
+    `INSERT INTO users (phone, name, role, totp_secret, is_paired, active, created_at)
+     VALUES (?, ?, ?, ?, 0, 1, ?)`
+  ).run(clean, cleanName, cleanRole, totpSecret, createdAt);
+
+  return { phone: clean, name: cleanName, role: cleanRole, isPaired: false, active: true, createdAt };
+}
+
+function updateUser(phone, { name, role, active }) {
+  const clean = normalizeDutchPhone(phone);
+  const existing = getUserByPhone(clean);
+  if (!existing) throw new Error('Gebruiker niet gevonden.');
+
+  const nextName = name !== undefined ? String(name).trim() || existing.name : existing.name;
+  const nextRole = role !== undefined ? normalizeRole(role) : existing.role;
+  const nextActive = active !== undefined ? (active ? 1 : 0) : existing.active ? 1 : 0;
+
+  db.prepare('UPDATE users SET name = ?, role = ?, active = ? WHERE phone = ?').run(
+    nextName,
+    nextRole,
+    nextActive,
+    clean
+  );
+  return getUserByPhone(clean);
+}
+
+function resetUserTotp(phone, newSecret) {
+  const clean = normalizeDutchPhone(phone);
+  const existing = getUserByPhone(clean);
+  if (!existing) throw new Error('Gebruiker niet gevonden.');
+  db.prepare('UPDATE users SET totp_secret = ?, is_paired = 0 WHERE phone = ?').run(newSecret, clean);
+  return { phone: clean, isPaired: false };
+}
+
+function markUserPairedAndLogin(phone) {
+  const clean = normalizeDutchPhone(phone);
+  const nowIso = new Date().toISOString();
+  db.prepare('UPDATE users SET is_paired = 1, last_login_at = ? WHERE phone = ?').run(nowIso, clean);
+}
+
+function deleteUser(phone) {
+  const clean = normalizeDutchPhone(phone);
+  const existing = getUserByPhone(clean);
+  if (!existing) throw new Error('Gebruiker niet gevonden.');
+  db.prepare('DELETE FROM users WHERE phone = ?').run(clean);
+  return { deleted: clean };
+}
+
 module.exports = {
   DB_PATH,
+  normalizeDutchPhone,
+  ensureInitialAdmin,
+  getUserByPhone,
+  listUsers,
+  createUser,
+  updateUser,
+  resetUserTotp,
+  markUserPairedAndLogin,
+  deleteUser,
+  logAudit,
+  listAuditLogs,
   getAllData,
   createProject,
   updateProject,
