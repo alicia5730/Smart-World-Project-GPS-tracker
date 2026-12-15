@@ -18,6 +18,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - name: Install dependencies
         run: python -m pip install -r Hardware/data/requirements.txt
       - name: Run unit tests
@@ -29,3 +32,8 @@ jobs:
           node --check dashboard-demo/server.js
           node --check dashboard-demo/app.js
           node --check dashboard-demo/live-data.js
+          node --check dashboard-demo/db.js
+          node --check dashboard-demo/tracker-usb.js
+          node --check dashboard-demo/migrate-legacy-db.js
+      - name: Unified database integration test
+        run: node --test dashboard-demo/test-integration.js
