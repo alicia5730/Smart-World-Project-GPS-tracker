@@ -220,6 +220,13 @@ function getLiveSnapshot() {
   return { version: 1, projects, trackers };
 }
 
+function getTtnDeviceId(devEui) {
+  const clean = normalizeDevEui(devEui);
+  if (!isValidDevEui(clean)) return null;
+  const row = db.prepare('SELECT device_id FROM events WHERE dev_eui = ? ORDER BY received_at DESC, id DESC LIMIT 1').get(clean);
+  return row?.device_id || null;
+}
+
 function getUnregisteredTrackers() {
   const live = getLiveSnapshot();
   return live.trackers.filter(t => !t.registered)
@@ -682,6 +689,7 @@ module.exports = {
   getAllData,
   getLiveSnapshot,
   getUnregisteredTrackers,
+  getTtnDeviceId,
   createProject,
   updateProject,
   createTracker,
