@@ -99,6 +99,20 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_tracker_alerts_time ON tracker_alerts(created_at DESC);
 `);
 
+// Oude installaties krijgen de koppeling zonder bestaande materiaalgegevens te wissen.
+const trackerColumns = db.prepare('PRAGMA table_info(trackers)').all().map((c) => c.name);
+if (!trackerColumns.includes('ttn_device_id')) db.exec('ALTER TABLE trackers ADD COLUMN ttn_device_id TEXT');
+
+function setTtnDeviceId(devEui, deviceId) {
+  const clean = normalizeDevEui(devEui);
+  if (!isValidDevEui(clean) || !/^[a-z0-9](?:[a-z0-9-]{0,34}[a-z0-9])?$/.test(deviceId || '')) return;
+  db.prepare('UPDATE trackers SET ttn_device_id = ? WHERE UPPER(dev_eui) = ?').run(deviceId, clean);
+}
+
+function getTtnDeviceForTracker(id) {
+  return db.prepare('SELECT id, dev_eui AS devEui, ttn_device_id AS deviceId FROM trackers WHERE id = ?').get(id);
+}
+
 function listTrackerAlerts(limit = 100) {
   return db.prepare(`SELECT a.id, a.tracker_id AS trackerId, t.materiaal,
     a.kind, a.message, a.created_at AS createdAt, a.acknowledged_at AS acknowledgedAt
@@ -204,7 +218,7 @@ function getAllData() {
       `SELECT id, dev_eui AS devEui, materiaal, type, bordcode, project,
               locatie_naam AS locatieNaam, lat, lon,
               laatst_bijgewerkt AS laatstBijgewerkt, last_gps_at AS lastGpsAt,
-              batterij_pct AS batterijPct, batterij_spanning AS batterijSpanning
+              batterij_pct AS batterijPct, batterij_spanning AS batterijSpanning, ttn_device_id AS ttnDeviceId
        FROM trackers
        ORDER BY id ASC`
     )
@@ -704,5 +718,7 @@ module.exports = {
   importBulk,
   recordUplink,
   listTrackerAlerts,
-  acknowledgeTrackerAlert
+  acknowledgeTrackerAlert,
+  setTtnDeviceId,
+  getTtnDeviceForTracker
 };
