@@ -41,6 +41,17 @@ async function main(){
     await new Promise(resolve=>setTimeout(resolve,1000));
   }
   assert.equal((await req('/api/trackers')).status,401,'Geen openbare trackerdata');
+  // OSM requires Referer on image requests. Cloudflare may not send
+  // 'no-referrer' for the dashboard's HTML/JS: OSM returns blocked tiles.
+  const dashboard=await req('/');
+  assert.equal(dashboard.status,200,'original dashboard remains accessible');
+  assert.equal(dashboard.headers.get('referrer-policy'),'strict-origin-when-cross-origin',
+    'OSM tile requests must receive a Referer identifying the website');
+  const js=await req('/app.js');
+  assert.equal(js.status,200,'original dashboard app JS available');
+  assert.equal(js.headers.get('referrer-policy'),'strict-origin-when-cross-origin');
+  assert.match(await js.text(),/https:\/\/tile\.openstreetmap\.org\/\{z\}\/\{x\}\/\{y\}\.png/,
+    'canonical OpenStreetMap tile URL used');
   console.log('E2E: aanmaken eerste admin + QR');
   const bootstrapRes=await req('/api/bootstrap/admin',{method:'POST',token:bootstrap,body:{phone:'0612345678',name:'Test Beheerder'}});
   assert.equal(bootstrapRes.status,201,'bootstrap admin failed');

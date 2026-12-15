@@ -158,14 +158,14 @@ async function loginVerify(request,env){
 }
 function secureAssets(response){
   const h=new Headers(response.headers);
-  h.set('Cache-Control','no-store');h.set('X-Content-Type-Options','nosniff');h.set('Referrer-Policy','no-referrer');
+  h.set('Cache-Control','no-store');h.set('X-Content-Type-Options','nosniff');h.set('Referrer-Policy','strict-origin-when-cross-origin');
   h.set('X-Frame-Options','DENY');
   h.set('Content-Security-Policy',[
     "default-src 'self'", "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'", "object-src 'none'",
     "script-src 'self' https://unpkg.com https://cdn.sheetjs.com",
     "style-src 'self' 'unsafe-inline' https://unpkg.com https://fonts.googleapis.com",
     "font-src 'self' https://fonts.gstatic.com data:",
-    "img-src 'self' data: blob: https://*.tile.openstreetmap.org https://unpkg.com",
+    "img-src 'self' data: blob: https://tile.openstreetmap.org https://unpkg.com",
     "connect-src 'self' https://api.pdok.nl https://nominatim.openstreetmap.org",
   ].join('; '));
   return new Response(response.body,{status:response.status,headers:h});
