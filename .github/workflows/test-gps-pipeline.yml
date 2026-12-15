@@ -37,3 +37,7 @@ jobs:
           node --check dashboard-demo/migrate-legacy-db.js
       - name: Unified database integration test
         run: node --test dashboard-demo/test-integration.js
+      - name: Install Node dependencies (dashboard HTTP integration)
+        run: npm ci --prefix dashboard-demo
+      - name: Boot the dashboard and check secure API routes
+        run: node --test dashboard-demo/test-server.js
