@@ -197,9 +197,7 @@ export async function importWorkbook(db,body){
     const lon=t.lon===null||t.lon===''?null:coords(t.lon,180,'longitude');
     await db.prepare(`INSERT INTO trackers(id,dev_eui,materiaal,type,bordcode,project,locatie_naam,lat,lon,laatst_bijgewerkt,last_gps_at,batterij_pct,batterij_spanning)
      VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET dev_eui=excluded.dev_eui,materiaal=excluded.materiaal,type=excluded.type,
-       bordcode=excluded.bordcode,project=excluded.project,locatie_naam=excluded.locatie_naam,
-       lat=excluded.lat,lon=excluded.lon,laatst_bijgewerkt=excluded.laatst_bijgewerkt,last_gps_at=excluded.last_gps_at,
-       batterij_pct=excluded.batterij_pct,batterij_spanning=excluded.batterij_spanning`)
+       bordcode=excluded.bordcode,project=excluded.project`)
       .bind(id,eui,materiaal,type,textValue(t.bordcode)||null,textValue(t.project)||null,
         lat===null?null:textValue(t.locatieNaam),lat,lon,t.laatstBijgewerkt||null,lat===null?null:t.lastGpsAt||t.laatstBijgewerkt||null,
         t.batterijPct==null?null:Number(t.batterijPct),t.batterijSpanning==null?null:Number(t.batterijSpanning)).run();
