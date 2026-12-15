@@ -244,6 +244,33 @@ Excel wordt nog bijgewerkt en kan als rapport/export dienen. Wanneer Excel
 geopend is, blijft de JSON-liveketen werken; de Excel-export wordt later
 opnieuw geprobeerd.
 
+## Per-tracker schermbediening zonder extra health-laag
+
+De oorspronkelijke monitoring blijft behouden. In **materiaal-details** kun je
+**Scherm 30 sec aan** / **Scherm uit** aanvragen. Werkt lokaal én in Cloudflare,
+mits je de nieuwe `RM_GPS_TTN_Display.ino` op de Heltec hebt geflasht en
+een TTN-device-ID uit een eerdere uplink bekend is.
+
+* Cloudflare: stel `TTN_DOWNLINK_API_KEY` in als Worker secret
+  (zie `cloudflare/README.md`).
+* Lokaal Node: stel op de server `TTN_APPLICATION_ID` en
+  `TTN_DOWNLINK_API_KEY` in als omgevingsvariabelen vóór `node server.js`;
+  `TTN_API_BASE` is optioneel (EU1 standaard).
+* De key hoort alleen op de server, nooit in dashboard-JS of Git.
+* TTN **Class A** ontvangt de 2-byte opdracht pas na een volgende uplink,
+  dus niet direct en zonder bevestiging van de fysieke schermstand.
+* FPort 3 voor display; bestaande motion/GPS/batterij-uplink FPort 2 blijft 18 bytes.
+  Het TFT-scherm wordt alleen op verzoek getekend, met alle vier bestaande pagina's.
+
+De lokale centrale database is **`Hardware/data/gps_tracking.db`** (niet
+`dashboard-demo/data/rm-trackers.db`). Bewaar backups, inclusief eventuele
+`-wal`/`-shm`-bestanden, terwijl de server en Python-ontvanger gestopt zijn.
+Gebruikers en DevEUI's worden niet automatisch uit een oude database overgezet.
+De lokale admin maak of herstel je via het reeds bestaande
+`node add-admin.js <eigen-nummer> "Naam"` (na backup en op je eigen computer).
+Opstarten maakt geen hardcoded admin meer aan. Cloudflare gebruikt aparte D1
+gebruikers en heeft zijn eigen admin-/activatieprocedure.
+
 ## Gedrag en beperkingen
 
 - Bewegingsmelding -> TTN zodra LoRaWAN het toestaat (OTAA, dutycycle en
