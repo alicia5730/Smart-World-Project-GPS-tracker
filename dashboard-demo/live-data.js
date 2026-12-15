@@ -65,7 +65,7 @@
       devEui: String(t.devEui || ''),
       materiaal: String(t.materiaal || 'Niet gekoppeld'),
       type: String(t.type || 'Onbekend'),
-      project: String(t.project || 'Onbekend'),
+      project: String(t.project || ''),
       locatieNaam: String(t.locatieNaam || 'Geen melding'),
       lat: numeric(t.lat),
       lon: numeric(t.lon),
@@ -398,7 +398,10 @@
       PROJECTS[p.project] = {
         plaats: p.plaats || p.project,
         lat: lat, lon: lon,
-        radiusKm: numeric(p.radiusKm) || 3.0
+        radiusKm: numeric(p.radiusKm) || 3.0,
+        projectNumber: p.projectNumber || '',
+        status: p.status || 'Actief',
+        createdAt: p.createdAt || null
       };
     }
     const previousProject = state.project;
@@ -416,6 +419,7 @@
       selectedId = trackers.length ? trackers[0].id : null;
     }
     renderAll(); // renderMap gebruikt incrementele markers i.p.v. clearLayers
+    if (typeof window.rmCheckUnregistered === 'function') window.rmCheckUnregistered();
     const subtitle = document.getElementById('header-subtitle');
     if (subtitle) subtitle.textContent =
       'Live locaties van ' + trackers.length.toLocaleString('nl-NL') + ' trackers';
@@ -465,6 +469,8 @@
     // Reserve: herstel verloren SSE notificaties zonder volledige paginaverversing.
     fallbackTimer = setInterval(refreshLive, 60000);
   };
+
+  window.rmLiveRefresh = refreshLive;
 
   window.rmLiveStop = function () {
     if (events) { events.close(); events = null; }
