@@ -79,6 +79,9 @@ public:
   void init(DeviceClass_t lorawanClass,LoRaMacRegion_t region);
   void join();
   void send();
+  // True only when the MAC accepted the full send request (NOT gateway delivery).
+  // Unlike send(), false tells the sketch to preserve a pending motion event.
+  bool sendIfReady();
   void cycle(uint32_t dutyCycle);
   void sleep(DeviceClass_t classMode);
   void setDefaultDR(int8_t dataRate);

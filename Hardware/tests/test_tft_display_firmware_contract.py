@@ -19,7 +19,7 @@ class TFTContractTests(unittest.TestCase):
         self.assertTrue((DIR / "keys.example.h").is_file())
 
     def test_backend_contract_and_no_false_delivery(self):
-        self.assertIn("LoRaWAN.send()", self.src)
+        self.assertIn("LoRaWAN.sendIfReady()", self.src)
         self.assertIn('appPort = 2', self.src)
         self.assertIn("rmEncodeV2(", self.src)
         self.assertIn("TTN RX: ONBEKEND", self.src)
@@ -40,6 +40,25 @@ class TFTContractTests(unittest.TestCase):
                         main.index("drawOverview();"))
         self.assertIn("if(joined() && (movementPending || followupReady))", self.src)
         self.assertIn("static const uint32_t MOTION_REARM_IDLE = 30000UL;", self.src)
+
+    def test_mac_busy_cannot_drop_motion_or_falsely_count_tx(self):
+        # SendFrame returns false when LoRaMac accepted the request; this is
+        # only queue acceptance, not proof of TTN or D1 delivery.
+        lib_dir = Path(__file__).resolve().parents[2] / "libraries" / "Heltec_ESP32_Dev-Boards" / "src"
+        header = (lib_dir / "LoRaWan_APP.h").read_text(encoding="utf-8")
+        library = (lib_dir / "LoRaWan_APP.cpp").read_text(encoding="utf-8")
+        self.assertIn("bool sendIfReady();", header)
+        self.assertIn("bool LoRaWanClass::sendIfReady()", library)
+        self.assertIn("if (!nextTx) return false;", library)
+        self.assertIn("return !rejected;", library)
+        send_case = self.src.split("case DEVICE_STATE_SEND:", 1)[1]
+        self.assertLess(send_case.index("if (!LoRaWAN.sendIfReady())"),
+                        send_case.index("++txRequestCount;"))
+        self.assertLess(send_case.index("if (!LoRaWAN.sendIfReady())"),
+                        send_case.index("movementPending = false;"))
+        self.assertIn("TTN MAC BEZET/WEIGERT", self.src)
+        self.assertIn("MAC_RETRY_GAP_MS = 3000UL", self.src)
+        self.assertIn("DIAGNOSE BEWEGING -> MAC-AANVAARD", self.src)
 
     def test_tft_only_after_join_and_rx_safety(self):
         self.assertIn("static const bool TFT_START_AFTER_JOIN = true;", self.src)

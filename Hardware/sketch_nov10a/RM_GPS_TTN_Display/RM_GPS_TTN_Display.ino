@@ -96,6 +96,8 @@ uint8_t screenPage = 0, lastTxReason = 0, cachedBatteryPercent = 0;
 uint16_t cachedBatteryMv = 0;
 uint32_t lastScreenAt = 0, lastPageAt = 0, lastButtonAt = 0;
 uint32_t lastBatteryRead = 0, lastOverviewLog = 0, txRequestCount = 0;
+uint32_t lastMacRetryAt = 0, lastMacRetryNoticeAt = 0;
+static const uint32_t MAC_RETRY_GAP_MS = 3000UL;
 uint32_t lastTtnJoinWaitLog = 0;
 bool lastTtnJoinSeen = false;
 bool tftInitialized = false;
@@ -543,7 +545,8 @@ void loop() {
           break;
         }
         if (movementPending) reasonToSend = 2;
-        if (hasSentAny && uint32_t(now - lastSendAt) < RADIO_BUSY_GAP) {
+        if ((hasSentAny && uint32_t(now - lastSendAt) < RADIO_BUSY_GAP) ||
+            (lastMacRetryAt && uint32_t(now - lastMacRetryAt) < MAC_RETRY_GAP_MS)) {
           Mcu.timerhandler();
           Radio.IrqProcess();
           delay(10);
@@ -574,12 +577,26 @@ void loop() {
           break;
         }
         // Heltec send() is non-blocking; 'verzendaanvraag' != ontvangen bij TTN.
+        if (!LoRaWAN.sendIfReady()) {
+          lastMacRetryAt = millis();
+          if (!lastMacRetryNoticeAt ||
+              uint32_t(lastMacRetryAt - lastMacRetryNoticeAt) >= 10000UL) {
+            lastMacRetryNoticeAt = lastMacRetryAt;
+            Serial.printf("TTN MAC BEZET/WEIGERT: reden=%u, pendingMotion=%s; wordt opnieuw geprobeerd\n",
+                          reason, movementPending ? "JA" : "NEE");
+          }
+          // Do NOT increment TX count, clear movementPending, or set a 12h cycle.
+          Mcu.timerhandler();
+          Radio.IrqProcess();
+          delay(10);
+          break;
+        }
+        lastMacRetryAt = 0;
         if (reason == 2 && initialMotionAlert) {
-          Serial.printf("DIAGNOSE BEWEGING -> RADIO-AANVRAAG: %lu ms\n",
+          Serial.printf("DIAGNOSE BEWEGING -> MAC-AANVAARD: %lu ms\n",
                         (unsigned long)(millis() - movementDetectedAt));
         }
-        LoRaWAN.send();
-        Serial.printf("TTN VERZENDAANVRAAG: reden=%u, GPS=%s (geen ontvangstbevestiging)\n",
+        Serial.printf("TTN MAC VERZENDAANVRAAG AANVAARD: reden=%u, GPS=%s (nog geen TTN ontvangstbewijs)\n",
                       reason, gpsFresh() ? "JA" : "NEE");
         lastSendAt = millis();
         lastTxReason = reason;
