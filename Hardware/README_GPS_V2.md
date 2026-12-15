@@ -132,6 +132,23 @@ hoef je deze migratie niet uit te voeren.
 **Let op:** na de opschoning is de oude rm-trackers.db geen actieve database
 meer. Start Python en het dashboard pas nadat je deze stappen hebt afgerond.
 
+## Lokaal een adminaccount toevoegen
+
+Het Node-dashboard gebruikt de gedeelde SQLite-database. Maak nieuwe
+adminaccounts op de beheercomputer zonder TOTP-geheimen in Git op te nemen:
+
+    cd dashboard-demo
+    node .\add-admin.js 0612345678 "Voorbeeld Medewerker"
+
+De opdracht voegt de gebruiker toe als `admin`; een bestaande gebruiker
+wordt bijgewerkt zonder de bestaande Authenticator-secret te resetten.
+Herhalen maakt geen dubbel account. Start daarna het dashboard met
+`npm.cmd start` en log in via `http://localhost:8080`. Bij het eerste
+inloggen van een nieuwe gebruiker verschijnt de QR-code voor Google/
+Microsoft Authenticator. De eerste koppeling is uitsluitend lokaal
+beschikbaar. De gebruiker moet toegang hebben tot de computer en de
+juiste database, anders wordt niemand geregistreerd.
+
 ## Heltec automatisch herkennen en registreren
 
 - Flash de nieuwe RM_GPS_TTN.ino. Die antwoordt via USB-Serial op
