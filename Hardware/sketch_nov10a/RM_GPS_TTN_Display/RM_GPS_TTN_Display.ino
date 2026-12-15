@@ -25,8 +25,10 @@
 #include "rm_payload_v2.h"
 // Supports screen/GPS-only debugging without TTN keys.h. No credentials in Git.
 #if __has_include("keys.h")
+#define RM_LOCAL_KEYS_PRESENT 1
 #include "keys.h"
 #else
+#define RM_LOCAL_KEYS_PRESENT 0
 static const char* TTN_DEV_EUI = "";
 static const char* TTN_JOIN_EUI = "";
 static const char* TTN_APP_KEY = "";
@@ -473,6 +475,12 @@ void setup() {
   Serial.println("TTN config fout: Tools > LoRaWAN DevEUI > CUSTOM");
 #endif
   if (!ttnConfigOK) {
+#if RM_LOCAL_KEYS_PRESENT
+    Serial.println("TTN KEYS: bestand gevonden in RM_GPS_TTN_Display, maar lengte/HEX-notatie is onjuist.");
+#else
+    Serial.println("TTN KEYS: niet gevonden in RM_GPS_TTN_Display; oude RM_GPS_TTN/keys.h wordt NIET vanzelf ingeladen.");
+    Serial.println("Voer herstel-ttn-keys.ps1 uit en flash de DISPLAY-sketch opnieuw.");
+#endif
     Serial.println("TTN UIT: lokale keys.h ontbreekt of heeft ongeldige OTAA sleutels.");
     Serial.println("Het TFT, GPS, batterij en LIS blijven wel werken.");
   } else {
