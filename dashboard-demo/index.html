@@ -335,6 +335,19 @@
               <div class="form-field">
                 <label for="trk-create-deveui">Tracker DevEUI (16 hex) *</label>
                 <input id="trk-create-deveui" type="text" maxlength="23" placeholder="70B3D57ED0060001" required />
+                <small>Vul zelf de DevEUI van het apparaat in. USB toont nooit geheime LoRaWAN-sleutels.</small>
+              </div>
+              <div class="form-field" style="grid-column:1 / -1;">
+                <label>Nieuwe Heltec herkennen (optioneel)</label>
+                <button class="btn btn-secondary btn-sm" type="button" id="btn-usb-identify">USB-Heltec zoeken</button>
+                <div id="usb-tracker-status" class="coords" role="status" aria-live="polite">
+                  Sluit de Heltec via USB aan en kies zoeken; bij eerste gebruik vraagt de browser toestemming.
+                </div>
+              </div>
+              <div class="form-field" style="grid-column:1 / -1;">
+                <label>Automatisch via TTN gevonden (nog niet geregistreerd)</label>
+                <button class="btn btn-ghost btn-sm" type="button" id="btn-ttn-unregistered">Bekijk ontvangen DevEUI's</button>
+                <div id="ttn-unregistered-list" class="coords" role="status" aria-live="polite"></div>
               </div>
               <div class="form-field" style="grid-column: 1 / -1;">
                 <label for="trk-create-project">Toewijzen aan project</label>
@@ -483,6 +496,7 @@
   <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
   <script src="app.js"></script>
   <script src="live-data.js"></script>
+  <script src="tracker-usb.js"></script>
 </body>
 
 </html>
