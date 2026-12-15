@@ -48,6 +48,10 @@ static const bool USB_TESTMODUS = true; // continuous motion/screen, not low-pow
 // A/B GPS troubleshooting: set true to stop TFT SPI/updates; GPS GPIO3 stays HIGH.
 // Compare true/false outdoors, at same place. Never leave TFT off unintentionally.
 static const bool GPS_DIAG_TFT_OFF = false;
+// A/B step 2: when display is enabled, start TFT only after OTAA join and
+// the first uplink/request have settled. The screen SPI may disrupt SX1262 RX.
+static const bool TFT_START_AFTER_JOIN = true;
+static const uint32_t TFT_POST_JOIN_DELAY_MS = 15000UL;
 static const uint32_t REPORT_12H = 12UL * 60UL * 60UL * 1000UL;
 static const uint32_t GPS_WAIT_MAX = 180000UL;
 static const uint32_t FOLLOWUP_MIN_GAP = 180000UL; // afzonderlijke GPS-follow-up
@@ -94,6 +98,9 @@ uint32_t lastScreenAt = 0, lastPageAt = 0, lastButtonAt = 0;
 uint32_t lastBatteryRead = 0, lastOverviewLog = 0, txRequestCount = 0;
 uint32_t lastTtnJoinWaitLog = 0;
 bool lastTtnJoinSeen = false;
+bool tftInitialized = false;
+uint32_t tftJoinedAt = 0;
+void startTftOnce();
 
 int nibble(char c) {
   if(c >= '0' && c <= '9') return c-'0';
@@ -401,16 +408,12 @@ void setup() {
   // Dec 14 (working GPS-only sketch) starts GPS-UART immediately after GPIO3.
   Serial1.setRxBufferSize(2048);
   Serial1.begin(115200,SERIAL_8N1,GPS_RX,GPS_TX);
-  if(!GPS_DIAG_TFT_OFF) {
-    display.st7735_init();
-    pinMode(SCREEN_BUTTON_PIN,INPUT_PULLUP);
-    lastPageAt=millis();
-    display.st7735_fill_screen(ST7735_BLACK);
-    displayLine(0,"RM GPS DISPLAY V3",ST7735_CYAN);
-    displayLine(2,TRACKER_NAME,ST7735_YELLOW);
-    displayLine(4,"GPS/TTN START...");
-  } else {
+  if(GPS_DIAG_TFT_OFF) {
     Serial.println("GPS DIAG: TFT UIT; GPS GPIO3 HIGH; TTN en LIS ongewijzigd.");
+  } else if(TFT_START_AFTER_JOIN) {
+    Serial.println("TFT uitgesteld tot TTN JOIN GELUKT + 15s; radio mag eerst joinen.");
+  } else {
+    startTftOnce();
   }
   sensorOK=setupLis();
   if(!sensorOK) Serial.println("LIS2DW12 niet gevonden; bedrading controleren");
@@ -431,6 +434,20 @@ void setup() {
   }
   Serial.println("PRG knop = volgende schermpagina, automatisch iedere 8 sec.");
   Serial.println("TX AANVRAAG != bewezen TTN ontvangst of opslag in SQLite.");
+}
+// Initialize the ST7735 once; never reset GPIO3 to LOW (also powers GNSS).
+void startTftOnce() {
+  if(GPS_DIAG_TFT_OFF || tftInitialized) return;
+  display.st7735_init();
+  pinMode(SCREEN_BUTTON_PIN,INPUT_PULLUP);
+  lastPageAt=millis();
+  lastScreenAt=0;
+  display.st7735_fill_screen(ST7735_BLACK);
+  displayLine(0,"RM GPS DISPLAY V3",ST7735_CYAN);
+  displayLine(2,TRACKER_NAME,ST7735_YELLOW);
+  displayLine(4,"TTN VERBONDEN");
+  tftInitialized = true;
+  Serial.println("TFT PAS NA JOIN geinitialiseerd; controleer nu TTN uplinks met TFT AAN.");
 }
 // USB/Web Serial identiteitsverificatie zonder DevEUI of OTAA-geheimen.
 void pollUsbDiscovery() {
@@ -467,6 +484,7 @@ void loop() {
       Serial.printf("TTN JOIN %s; beweging wacht=%s\n",
                     joinedNow?"GELUKT":"VERBROKEN",movementPending?"JA":"NEE");
       lastTtnJoinSeen=joinedNow;
+      tftJoinedAt = joinedNow ? millis() : 0;
     }
     if(!joinedNow && uint32_t(millis()-lastTtnJoinWaitLog)>=15000UL) {
       lastTtnJoinWaitLog=millis();
@@ -477,7 +495,17 @@ void loop() {
   pollGps();
   checkMovement();
   updateBatteryScreen();
-  if(!GPS_DIAG_TFT_OFF) {
+  // Keep the first join/uplink RX windows free from full-screen SPI commands.
+  if(!GPS_DIAG_TFT_OFF && !tftInitialized && TFT_START_AFTER_JOIN &&
+     tftJoinedAt && uint32_t(millis()-tftJoinedAt)>=TFT_POST_JOIN_DELAY_MS &&
+     deviceState==DEVICE_STATE_SLEEP && hasSentAny &&
+     uint32_t(millis()-lastSendAt)>=RADIO_BUSY_GAP) {
+    startTftOnce();
+  }
+  // Suppress heavy full-frame redraw around transmit and RX1/RX2 windows.
+  if(!GPS_DIAG_TFT_OFF && tftInitialized &&
+     deviceState==DEVICE_STATE_SLEEP &&
+     (!hasSentAny || uint32_t(millis()-lastSendAt)>=RADIO_BUSY_GAP)) {
     pollDisplayButton();
     drawOverview();
   }
