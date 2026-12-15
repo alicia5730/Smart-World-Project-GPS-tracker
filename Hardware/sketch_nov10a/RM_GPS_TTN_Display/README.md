@@ -15,6 +15,36 @@ To enable TTN OTAA, copy keys.example.h to a LOCAL keys.h IN THIS SAME FOLDER,
 then fill your own ROTATED TTN DevEUI, JoinEUI and AppKey. NEVER commit keys.h.
 The former TTN AppKey was exposed in public Git history; rotate it first.
 
+## Eerst werkende OTAA-sleutels overnemen (belangrijk bij sketchwissel)
+
+**Dit is een aparte Arduino-sketchmap.** `RM_GPS_TTN/keys.h` wordt NIET
+automatisch gelezen door `RM_GPS_TTN_Display/RM_GPS_TTN_Display.ino`.
+De oude GPS-only sketch kon dus gewoon joinen terwijl de display-sketch
+met dezelfde hardware `TTN UIT` meldt. Dit betekent niet dat de bestaande
+DevEUI/JoinEUI/AppKey inhoudelijk verkeerd zijn.
+
+Voer vanuit PowerShell op de **eigen Windows-computer** uit:
+
+```powershell
+cd Hardware\sketch_nov10a\RM_GPS_TTN_Display
+powershell -ExecutionPolicy Bypass -File .\herstel-ttn-keys.ps1
+```
+
+Het script gebruikt `keys.h` in deze map als die al aanwezig is. Anders
+kopieert het veilig de eerder werkende `..\RM_GPS_TTN\keys.h`.
+Het controleert alleen lengte en HEX-vorm van de drie waarden en laat
+geen waarden zien. Het zal een bestaand `keys.h` **nooit overschrijven**.
+Het bestand blijft lokaal en staat in `.gitignore`.
+
+Upload vervolgens **de display-sketch opnieuw**, met `EU868` en
+`LoRaWAN DevEUI: CUSTOM`. Alleen het bestand kopiëren verandert de reeds
+geflashte firmware niet. Verwacht `TTN EU868 OTAA gereed voor join`,
+`joining...`, en na een succesvolle radioverbinding `joined`.
+Geen `joining...`? Bekijk de nieuwe specifieke `TTN KEYS`-melding.
+`joining...` maar geen `joined`? Onderzoek TTN Join-request/Join-accept,
+de antenne en ontvangstvensters. Dit staat los van de Cloudflare webhook
+en van de TTN-downlink-API-key voor de schermtoggle.
+
 ## LCD 160x80: 4 live pages
 When the screen is visible, pages change every 8 seconds; PRG/BOOT cycles pages.
 1. Overview: tracker label, GNSS fix, satellites, raw battery voltage, motion, TTN join, Tx requests.
