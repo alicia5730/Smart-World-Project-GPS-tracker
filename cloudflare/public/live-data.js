@@ -22,6 +22,16 @@
   let initialized = false;
   let firstMapFocus = true;
   let lastDataDigest = null;
+  let lastAlertDigest = null;
+  const HEALTH_TEXT = { active:'Actief', inactive:'Inactief', unknown:'Onbekend' };
+  const GEOFENCE_MARGIN_KM = 0.01; // 10m marge tegen GPS-ruis aan de grens
+
+  function ttnConnection(lastContact, now) {
+    if (!lastContact) return 'unknown';
+    const stamp = Date.parse(lastContact);
+    if (!Number.isFinite(stamp) || stamp > now + 5 * 60000) return 'unknown';
+    return now - stamp > 30 * 3600000 ? 'inactive' : 'active';
+  }
 
   function esc(value) {
     return String(value == null ? '' : value).replace(/[&<>"']/g, function (ch) {
@@ -75,6 +85,9 @@
       lon: numeric(t.lon),
       laatstBijgewerkt: t.laatstBijgewerkt || null,
       laatsteGpsFix: t.laatsteGpsFix || null,
+      lastTtnContact: t.lastTtnContact || null,
+      lastMovementAt: t.lastMovementAt || null,
+      lastMovementMeters: numeric(t.lastMovementMeters),
       batterijPct: numeric(t.batterijPct),
       batterijSpanning: numeric(t.batterijSpanning),
       batterijStatus: String(t.batterijStatus || 'Onbekend')
@@ -86,6 +99,7 @@
       return { tijd: h.tijd, plaats: h.plaats || 'GPS via TTN',
         lat: Number(h.lat), lon: Number(h.lon) };
     });
+    item.ttnHealth = ttnConnection(item.lastTtnContact, Date.now());
     return evaluateTrackerStatus(item);
   }
 
@@ -93,29 +107,34 @@
   evaluateTrackerStatus = function (t, referenceNowMs) {
     const now = referenceNowMs || Date.now();
     const project = PROJECTS[t.project];
-    const contact = t.laatstBijgewerkt ? Date.parse(t.laatstBijgewerkt) : NaN;
-    // 2 berichten/dag: twee gemiste rapporten plus 6 uur marge.
-    const offline = !Number.isFinite(contact) || now - contact > 30 * 3600000;
+    // TTN-contact wordt uitsluitend bewezen door events in tracker_state,
+    // nooit door handmatig geïmporteerde Excel-timestamps of GPS-ruis.
+    t.ttnHealth = ttnConnection(t.lastTtnContact, now);
+    const offline = t.ttnHealth !== 'active';
     t.afstandKm = null;
+    t.geofenceAlert = false;
+    t.outsideZoneMeters = null;
 
     if (project && coords(t) && Number.isFinite(project.lat) &&
         Number.isFinite(project.lon)) {
       t.afstandKm = haversineKm(project.lat, project.lon, t.lat, t.lon);
+      t.outsideZoneMeters = Math.round((t.afstandKm - project.radiusKm) * 1000);
+      t.geofenceAlert = t.outsideZoneMeters > GEOFENCE_MARGIN_KM * 1000;
+    }
+    // GPS-geofencealarm is afzonderlijk zichtbaar van de verbindingsstatus:
+    // zelfs een inactieve tracker kan nog een laatst bekende positie buiten de zone hebben.
+    if (t.geofenceAlert) {
+      t.status = 'moved';
+      t.melding = 'ALARM: laatst bekende GPS-locatie ligt ' + t.outsideZoneMeters +
+        ' meter buiten projectzone ' + t.project + '.' +
+        (offline ? ' TTN-verbinding: ' + HEALTH_TEXT[t.ttnHealth] + '.' : '');
+      return t;
     }
     if (offline) {
       t.status = 'offline';
-      t.melding = !Number.isFinite(contact)
-        ? 'Nog nooit een TTN-bericht ontvangen.'
-        : 'Al langer dan 30 uur geen TTN-bericht: controleer batterij, bereik of tracker.';
-      if (project && Number.isFinite(t.afstandKm) && t.afstandKm > project.radiusKm) {
-        t.melding += ' De laatst bekende locatie ligt ook buiten project ' + t.project + '.';
-      }
-      return t;
-    }
-    if (project && Number.isFinite(t.afstandKm) && t.afstandKm > project.radiusKm) {
-      t.status = 'moved';
-      t.melding = 'Afwijkende locatie: ' + t.afstandKm.toFixed(1) +
-        ' km van project ' + t.project + '.';
+      t.melding = t.ttnHealth === 'unknown'
+        ? 'Nog nooit een echte TTN-uplink ontvangen: trackerstatus onbekend.'
+        : 'Al langer dan 30 uur geen TTN-bericht: tracker inactief of buiten bereik.';
       return t;
     }
     // Heltec meet een ruwe, ongekalibreerde spanning, geen betrouwbaar percentage.
@@ -151,6 +170,9 @@
       '<div>Laatste GPS: ' + esc(dateLabel(gpsTime(t))) + '</div>' +
       '<div>Laatste TTN-contact: ' + esc(dateLabel(t.laatstBijgewerkt)) + '</div>' +
       '<div>Status: ' + esc(meta.label) + '</div>' +
+      '<div>TTN-verbinding: ' + esc(HEALTH_TEXT[t.ttnHealth]) + '</div>' +
+      (Number.isFinite(t.lastMovementMeters) ? '<div>Laatste bevestigde verplaatsing: ' +
+        t.lastMovementMeters + ' m</div>' : '') +
       '<div>Batterij: ' + esc(batteryLabel(t)) + '</div>';
   }
 
@@ -321,8 +343,16 @@
       '</div></div><span class="badge badge-' + esc(t.status) + '">' +
         esc(meta.label) + '</span></div>',
       '<div class="alert-banner alert-' + esc(t.status) + '">' + esc(t.melding) + '</div>',
+      (t.lastMovementAt && Date.now() - Date.parse(t.lastMovementAt) < 7 * 86400000 &&
+        Number.isFinite(t.lastMovementMeters))
+        ? '<div class="alert-banner" style="background:#eff6ff;color:#1d4ed8">' +
+          'GPS-locatie veranderd met circa ' + t.lastMovementMeters +
+          ' m (bevestigd ' + esc(dateLabel(t.lastMovementAt)) + ').</div>' : '',
       gpsStale ? '<div class="alert-banner alert-offline">Laatste TTN-contact is geen nieuwe GPS-locatie. De kaart toont de laatst bekende geldige positie.</div>' : '',
       '<div class="detail-grid">',
+      '<div class="detail-item"><div class="detail-item-label">TTN-verbinding</div>',
+      '<div class="detail-item-value"><span class="health-inline health-' + esc(t.ttnHealth) + '">' +
+        esc(HEALTH_TEXT[t.ttnHealth]) + '</span></div></div>',
       '<div class="detail-item"><div class="detail-item-label">Tracker ID</div>',
       '<div class="detail-item-value">' + esc(t.id) + '</div></div>',
       '<div class="detail-item"><div class="detail-item-label">Afstand tot project</div>',
@@ -339,8 +369,8 @@
       '<div class="detail-item-value">' + esc(dateLabel(at)) + '</div></div>',
       '<div class="detail-item"><div class="detail-item-label">Laatste melding</div>',
       '<div class="detail-item-value">' + esc(t.locatieNaam) + '</div></div>',
-      '<div class="detail-item"><div class="detail-item-label">Laatste TTN-contact</div>',
-      '<div class="detail-item-value">' + esc(dateLabel(t.laatstBijgewerkt)) + '</div></div>',
+      '<div class="detail-item"><div class="detail-item-label">Laatste echte TTN-contact</div>',
+      '<div class="detail-item-value">' + esc(dateLabel(t.lastTtnContact)) + '</div></div>',
       '<div class="detail-item"><div class="detail-item-label">Batterijstatus (indicatief)</div>',
       '<div class="detail-item-value">' + esc(t.batterijStatus) +
         '<div class="coords">' + esc(batteryLabel(t)) + '</div></div></div>',
@@ -407,7 +437,13 @@
             ? '<div class="coords">' + t.batterijSpanning.toFixed(2) + ' V (ruw)</div>'
             : '') + '</td>' +
         '<td><span class="badge badge-' + esc(t.status) + '">' +
-          esc(meta.label) + '</span></td></tr>';
+          esc(meta.label) + '</span>' +
+          '<div class="health-inline health-' + esc(t.ttnHealth) + '">TTN: ' +
+          esc(HEALTH_TEXT[t.ttnHealth]) + '</div>' +
+          (t.lastMovementAt && Number.isFinite(t.lastMovementMeters) ?
+            '<div class="coords">Laatste GPS-verplaatsing: ' + t.lastMovementMeters +
+            ' m (' + esc(dateLabel(t.lastMovementAt)) + ')</div>' : '') +
+          '</td></tr>';
     }).join('');
 
     tableBody.querySelectorAll('tr[data-id]').forEach(function (row) {
@@ -421,6 +457,82 @@
       });
     });
   };
+
+
+  function renderTrackerAlerts(movementAlerts) {
+    const counters = { active:0, inactive:0, unknown:0 };
+    const byEui = new Map(trackers.map(function (t) { return [t.devEui, t]; }));
+    const messages = [];
+    trackers.forEach(function (t) {
+      counters[t.ttnHealth] = (counters[t.ttnHealth] || 0) + 1;
+      if (t.geofenceAlert) {
+        messages.push({ kind:'zone',devEui:t.devEui,
+          title:'Buiten projectzone: ' + t.materiaal,
+          text:'Project ' + t.project + ' · ' + t.outsideZoneMeters +
+            ' m buiten de ingestelde zone. Laatst bekende GPS-locatie; TTN: ' +
+            HEALTH_TEXT[t.ttnHealth] + '.',
+          when:t.laatsteGpsFix || t.lastTtnContact || null });
+      }
+    });
+    ['active','inactive','unknown'].forEach(function (key) {
+      const node = document.getElementById('health-' + key + '-count');
+      if (node) node.textContent = counters[key].toLocaleString('nl-NL');
+    });
+    const recentCutoff = Date.now() - 7 * 86400000;
+    (Array.isArray(movementAlerts) ? movementAlerts : []).forEach(function (a) {
+      const t = byEui.get(a.devEui);
+      const time = Date.parse(a.receivedAt);
+      if (!Number.isFinite(time) || time < recentCutoff || !t ||
+          !Number.isFinite(Number(a.distanceM))) return;
+      messages.push({kind:'change',devEui:a.devEui,
+        title:'Locatie veranderd: ' + t.materiaal,
+        text:'Bevestigde GPS-verplaatsing van circa ' +
+          Math.round(Number(a.distanceM)) + ' m' +
+          (t.project ? ' · ' + t.project : '') + '.',
+        when:a.receivedAt });
+    });
+    messages.sort(function (a,b) {
+      if (a.kind !== b.kind) return a.kind === 'zone' ? -1 : 1;
+      return (Date.parse(b.when) || 0) - (Date.parse(a.when) || 0);
+    });
+    const countNode=document.getElementById('tracker-alert-count');
+    if(countNode)countNode.textContent=String(messages.length);
+    const panel=document.getElementById('tracker-alert-list');
+    if(!panel)return;
+    const visible=messages.slice(0,10);
+    const signature=JSON.stringify(visible);
+    if(signature===lastAlertDigest)return;
+    lastAlertDigest=signature;
+    panel.innerHTML=visible.length ? visible.map(function (m) {
+      return '<div class="tracker-alert-item alert-' + esc(m.kind) + '">' +
+        '<div><div class="alert-title">' + (m.kind==='zone' ? '⚠ ' : '📍 ') +
+        esc(m.title) + '</div><div class="alert-description">' + esc(m.text) +
+        '</div><div class="alert-date">' + esc(dateLabel(m.when)) + '</div></div>' +
+        '<button type="button" class="btn btn-secondary btn-sm" data-alert-eui="' +
+        esc(m.devEui) + '">Bekijk op kaart</button></div>';
+    }).join('') : '<p class="tracker-alert-empty">Geen zone-alarmen of recente bevestigde GPS-verplaatsingen.</p>';
+    panel.querySelectorAll('button[data-alert-eui]').forEach(function (button) {
+      button.addEventListener('click',function () {
+        const target=byEui.get(button.dataset.alertEui);
+        if (!target)return;
+        state.search='';state.project='all';state.type='all';state.status='all';
+        state.health='all';state.onlyExceptions=false;state.page=1;
+        searchInput.value='';projectFilter.value='all';typeFilter.value='all';
+        statusFilter.value='all';
+        document.getElementById('health-filter').value='all';
+        selectedId=target.id;
+        renderAll();
+        if (coords(target))map.setView([target.lat,target.lon],16,{animate:true});
+      });
+    });
+  }
+
+  const healthFilter = document.getElementById('health-filter');
+  healthFilter.addEventListener('change', function () {
+    state.health = healthFilter.value;
+    state.page = 1;
+    renderAll();
+  });
 
   function applySnapshot(body) {
     if (!body || !Array.isArray(body.trackers)) throw new Error('Ongeldige live-API respons');
@@ -451,6 +563,7 @@
     trackers = body.trackers.filter(function (t) {
       return t && t.id && t.devEui;
     }).map(normalize);
+    renderTrackerAlerts(body.movementAlerts);
 
     if (!trackers.some(function (t) { return t.id === selectedId; })) {
       selectedId = trackers.length ? trackers[0].id : null;

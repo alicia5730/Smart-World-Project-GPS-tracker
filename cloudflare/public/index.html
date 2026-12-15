@@ -103,7 +103,7 @@
           <span class="kpi-hint">Klik voor alles</span>
         </button>
         <button class="kpi-card kpi-ok" data-status-filter="ok" type="button">
-          <span class="kpi-label">Actief / Op locatie</span>
+          <span class="kpi-label">Binnen projectzone</span>
           <span class="kpi-value" id="kpi-ok">0</span>
           <span class="kpi-hint">Binnen projectzone (geofence)</span>
         </button>
@@ -115,13 +115,36 @@
         <button class="kpi-card kpi-battery" data-status-filter="low_battery" type="button">
           <span class="kpi-label">Batterij bijna leeg</span>
           <span class="kpi-value" id="kpi-battery">0</span>
-          <span class="kpi-hint">&lt; 20% · Onderhoud nodig</span>
+          <span class="kpi-hint">Lage spanning (indicatief)</span>
         </button>
         <button class="kpi-card kpi-offline" data-status-filter="offline" type="button">
           <span class="kpi-label">Lang geen signaal</span>
           <span class="kpi-value" id="kpi-offline">0</span>
-          <span class="kpi-hint">&gt; 24 uur geen update</span>
+          <span class="kpi-hint">&gt; 30 uur geen TTN-contact</span>
         </button>
+      </section>
+
+
+      <!-- Actual TTN connectivity, independent of project/geofence health. -->
+      <section class="card tracker-monitor-panel" aria-label="Trackerverbinding en systeemmeldingen">
+        <div class="card-header">
+          <div>
+            <h2>Trackerverbinding</h2>
+            <p class="card-subtitle">Afgeleid van het laatst ontvangen TTN-bericht. Actief betekent niet dat de tracker op dit exacte moment aanstaat.</p>
+          </div>
+          <div class="tracker-health-counts" role="status" aria-label="Verbindingsstatussen">
+            <span class="health-chip health-active">Actief: <strong id="health-active-count">0</strong></span>
+            <span class="health-chip health-inactive">Inactief: <strong id="health-inactive-count">0</strong></span>
+            <span class="health-chip health-unknown">Onbekend: <strong id="health-unknown-count">0</strong></span>
+          </div>
+        </div>
+        <div class="tracker-alerts-header">
+          <h3>Systeemmeldingen <span id="tracker-alert-count">0</span></h3>
+          <span>Projectzone-alarm &amp; bevestigde GPS-verplaatsingen vanaf 10 m</span>
+        </div>
+        <div id="tracker-alert-list" class="tracker-alert-list" role="log" aria-live="polite">
+          <p class="tracker-alert-empty">Nog geen meldingen.</p>
+        </div>
       </section>
 
       <!-- Filters -->
@@ -155,6 +178,15 @@
             <option value="moved">Afwijkende locatie</option>
             <option value="low_battery">Batterij bijna leeg</option>
             <option value="offline">Lang geen signaal</option>
+          </select>
+        </div>
+        <div class="filter-group">
+          <label for="health-filter">Trackerverbinding</label>
+          <select id="health-filter">
+            <option value="all">Alle verbindingen</option>
+            <option value="active">Actief (TTN binnen 30 uur)</option>
+            <option value="inactive">Inactief (langer dan 30 uur)</option>
+            <option value="unknown">Onbekend (nog nooit TTN-contact)</option>
           </select>
         </div>
         <button id="btn-reset" class="btn btn-ghost" type="button">Filters wissen</button>
@@ -248,8 +280,8 @@
                 <th>Tracker ID</th>
                 <th>Laatst bekende locatie</th>
                 <th>Laatst bijgewerkt</th>
-                <th>Batterij &amp; Restduur</th>
-                <th>Status</th>
+                <th>Batterijstatus</th>
+                <th>Zone / alarm / TTN-verbinding</th>
               </tr>
             </thead>
             <tbody id="table-body"></tbody>

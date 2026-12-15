@@ -85,6 +85,7 @@ const state = {
   project: 'all',
   type: 'all',
   status: 'all',
+  health: 'all',
   onlyExceptions: false,
   page: 1
 };
@@ -192,6 +193,7 @@ function getFilteredTrackers() {
     if (state.project !== 'all' && t.project !== state.project) return false;
     if (state.type !== 'all' && t.type !== state.type) return false;
     if (state.status !== 'all' && t.status !== state.status) return false;
+    if (state.health !== 'all' && t.ttnHealth !== state.health) return false;
     if (q) {
       const haystack = `${t.materiaal} ${t.id} ${t.project} ${t.locatieNaam} ${t.type}`.toLowerCase();
       if (!haystack.includes(q)) return false;
@@ -636,6 +638,11 @@ function exportToCsv() {
     'Longitude',
     'Afstand tot project (km)',
     'Laatst bijgewerkt',
+    'TTN-verbinding',
+    'Laatste echte TTN-contact',
+    'Laatste bevestigde verplaatsing (m)',
+    'Tijdstip laatste verplaatsing',
+    'Buiten projectzone',
     'Batterij (%)',
     'Geschatte restduur (dagen)',
     'Spanning (V) — ongekalibreerd',
@@ -660,6 +667,11 @@ function exportToCsv() {
         t.hasGps && t.lon != null && Number.isFinite(Number(t.lon)) ? Number(t.lon).toFixed(6).replace('.', ',') : '',
         t.afstandKm != null && Number.isFinite(Number(t.afstandKm)) ? Number(t.afstandKm).toFixed(2).replace('.', ',') : '',
         formatDateTime(t.laatstBijgewerkt),
+        t.ttnHealth === 'active' ? 'Actief' : t.ttnHealth === 'inactive' ? 'Inactief' : 'Onbekend',
+        t.lastTtnContact ? formatDateTime(t.lastTtnContact) : 'Nog nooit',
+        Number.isFinite(t.lastMovementMeters) ? t.lastMovementMeters : '',
+        t.lastMovementAt ? formatDateTime(t.lastMovementAt) : '',
+        t.geofenceAlert ? 'JA' : 'NEE',
         t.batterijPct != null && Number.isFinite(Number(t.batterijPct)) ? Number(t.batterijPct) : '',
         t.batterijPct != null && Number.isFinite(Number(t.batterijPct)) ? estimateBatteryDays(Number(t.batterijPct)) : '',
         t.batterijSpanning != null && Number.isFinite(Number(t.batterijSpanning)) ? Number(t.batterijSpanning).toFixed(2).replace('.', ',') : '',
@@ -748,6 +760,8 @@ document.getElementById('btn-reset').addEventListener('click', () => {
   projectFilter.value = 'all';
   typeFilter.value = 'all';
   statusFilter.value = 'all';
+  state.health = 'all';
+  document.getElementById('health-filter').value = 'all';
   renderAll();
 });
 
