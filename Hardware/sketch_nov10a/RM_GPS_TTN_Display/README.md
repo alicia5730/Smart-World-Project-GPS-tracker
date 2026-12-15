@@ -78,3 +78,29 @@ This new display-enabled sketch is code-reviewed and has CI static contract
 tests, but is NOT compiled on your local Heltec board or field-tested on TTN.
 After upload, check Serial Monitor and TTN Live Data. Keep PR #46 draft until
 actual GPS-fix, motion, uplink reception and battery hardware tests are done.
+
+## JOIN=NEE, beweging werkt, maar geen uplinks in TTN
+
+Als TTN Live Data herhaaldelijk `join-request`, `join-accept` en eventueel
+`Downlink successfully transmitted` laat zien, terwijl Heltec `TTN_JOIN=NEE`
+en `TX_REQUESTS=0` meldt, heeft de Heltec de OTAA-join nog niet voltooid.
+Er zijn dan **nul** bewegingsuplinks — niet "een trage Cloudflare-webhook".
+
+De firmware geeft nu **eerst** de LoRaMAC timers/radio-IRQ aandacht, vóór
+GPS-parsing, LIS-I2C en TFT-redraw. Tijdens het joinproces wordt het
+scherm maximaal ongeveer elke 10 s bijgewerkt in plaats van 1,8 s;
+na `TTN JOIN GELUKT` werkt het TFT weer normaal.
+Beweging blijft als pending event bewaard totdat join is gelukt en
+radio/duty-cycle versturen toelaat. `BEWEGING: vastgelegd` is nog **niet**
+het bewijs dat TTN de beweging ontvangen heeft.
+
+Controleer vervolgens in TTN de **gateway** Live Data: is de downlink
+werkelijk uitgezonden? Is het de bedoelde gateway? Controleer LoRa-antenne
+(SX1262), afstand, signaalkwaliteit, EU868 en RX-vensters. Probeer niet
+herhaaldelijk te resetten of onbegrensd schudden; join-verkeer en uplinks
+verbruiken airtime. Het public TTN communitynetwerk heeft een airtimebeleid.
+Geen TTN-sleutels delen of aan de firmwarelog toevoegen.
+
+Als `TTN JOIN GELUKT` verschijnt, test één bewegingsperiode en zoek
+`Forward uplink data message` met FPort 2 bij het TTN-device; pas daarna
+Cloudflare D1 controleren.

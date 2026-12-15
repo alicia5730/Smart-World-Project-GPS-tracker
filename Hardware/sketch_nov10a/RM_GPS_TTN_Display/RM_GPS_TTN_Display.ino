@@ -39,6 +39,9 @@ static const char TRACKER_NAME[] = "RM-TRACKER-001";
 static const uint8_t SCREEN_BUTTON_PIN = 0; // BOOT/PRG (press only after power-on)
 static const uint8_t SCREEN_PAGES = 4;
 static const uint32_t SCREEN_REFRESH_MS = 1800UL;
+// During the LoRaWAN join the TFT redraws less often to avoid long SPI work
+// near RX1/RX2 windows. This changes neither GPS UART nor the 4 TFT pages.
+static const uint32_t SCREEN_JOIN_REFRESH_MS = 10000UL;
 static const uint32_t SCREEN_PAGE_MS = 8000UL;
 static const uint32_t BATTERY_REFRESH_MS = 12000UL;
 static const bool USB_TESTMODUS = true; // continuous motion/screen, not low-power
@@ -89,6 +92,8 @@ uint8_t screenPage = 0, lastTxReason = 0, cachedBatteryPercent = 0;
 uint16_t cachedBatteryMv = 0;
 uint32_t lastScreenAt = 0, lastPageAt = 0, lastButtonAt = 0;
 uint32_t lastBatteryRead = 0, lastOverviewLog = 0, txRequestCount = 0;
+uint32_t lastTtnJoinWaitLog = 0;
+bool lastTtnJoinSeen = false;
 
 int nibble(char c) {
   if(c >= '0' && c <= '9') return c-'0';
@@ -176,7 +181,7 @@ void checkMovement() {
           movementDetectedAt=now;
           gpsFollowupPending=true;
           gpsFollowupAfter=now; // GPS-fix moet NA bewegingsdetectie zijn
-          Serial.printf("BEWEGING: direct TTN melden (delta=%ld)\n",long(delta));
+          Serial.printf("BEWEGING: vastgelegd; TTN bericht zodra join en radioregels dit toelaten (delta=%ld)\n",long(delta));
         }
       } else if(uint32_t(now-lastSensorEventLogAt)>5000) {
         lastSensorEventLogAt=now;
@@ -313,7 +318,9 @@ void pollDisplayButton() {
 }
 void drawOverview() {
   const uint32_t now=millis();
-  if(lastScreenAt&&uint32_t(now-lastScreenAt)<SCREEN_REFRESH_MS) return;
+  const uint32_t refresh = (ttnConfigOK && deviceState!=DEVICE_STATE_INIT && !joined())
+    ? SCREEN_JOIN_REFRESH_MS : SCREEN_REFRESH_MS;
+  if(lastScreenAt&&uint32_t(now-lastScreenAt)<refresh) return;
   lastScreenAt=now;
   const bool fix=gpsFresh();
   const bool onlineJoined=ttnConfigOK&&deviceState!=DEVICE_STATE_INIT&&joined();
@@ -446,6 +453,27 @@ void pollUsbDiscovery() {
 
 void loop() {
   pollUsbDiscovery();
+  // Prioritize LoRaWAN timer/IRQ handling BEFORE NMEA parsing, I2C polling
+  // and full-frame TFT SPI updates. TTN join-accept uses narrow RX1/RX2 slots.
+  // This is a conservative scheduling fix, not proof of radio delivery.
+  if(ttnConfigOK && USB_TESTMODUS &&
+     deviceState!=DEVICE_STATE_INIT && deviceState!=DEVICE_STATE_JOIN) {
+    Mcu.timerhandler();
+    Radio.IrqProcess();
+  }
+  if(ttnConfigOK && deviceState!=DEVICE_STATE_INIT) {
+    const bool joinedNow=joined();
+    if(joinedNow != lastTtnJoinSeen) {
+      Serial.printf("TTN JOIN %s; beweging wacht=%s\n",
+                    joinedNow?"GELUKT":"VERBROKEN",movementPending?"JA":"NEE");
+      lastTtnJoinSeen=joinedNow;
+    }
+    if(!joinedNow && uint32_t(millis()-lastTtnJoinWaitLog)>=15000UL) {
+      lastTtnJoinWaitLog=millis();
+      Serial.printf("TTN WACHT OP JOIN-ACCEPT BIJ HELTEC: pendingMotion=%s, TX=%lu (TTN-server accept is geen board RX)\n",
+                    movementPending?"JA":"NEE",(unsigned long)txRequestCount);
+    }
+  }
   pollGps();
   checkMovement();
   updateBatteryScreen();
@@ -526,8 +554,7 @@ void loop() {
       break;
     case DEVICE_STATE_SLEEP:
       if(USB_TESTMODUS) {
-        Mcu.timerhandler();
-        Radio.IrqProcess();
+        // Timer and IRQ were handled at the beginning of loop().
         bool followupReady=gpsFollowupPending && !motionActive && gpsFresh() &&
           (lastValidGpsAt>=lastMotionAt) &&
           hasSentAny && uint32_t(now-lastSendAt)>=FOLLOWUP_MIN_GAP;
