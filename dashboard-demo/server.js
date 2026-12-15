@@ -394,7 +394,7 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 200, db.getAllData());
   }
 
-  if (/^\\/api\\/alerts\\/\\d+\\/ack$/.test(urlPath) && req.method === 'POST') {
+  if (urlPath.startsWith('/api/alerts/') && urlPath.endsWith('/ack') && /^\d+$/.test(urlPath.split('/')[3]) && req.method === 'POST') {
     const session = parseSessionFromReq(req);
     if (!session) return sendJson(res, 401, { error: 'Inloggen vereist.' });
     if (session.role === 'viewer') return sendJson(res, 403, { error: 'Geen schrijfrechten.' });
