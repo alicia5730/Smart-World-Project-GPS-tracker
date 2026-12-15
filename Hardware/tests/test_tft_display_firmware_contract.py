@@ -18,6 +18,18 @@ class TFTContractTests(unittest.TestCase):
         self.assertTrue((DIR / "rm_payload_v2.h").is_file())
         self.assertTrue((DIR / "keys.example.h").is_file())
 
+    def test_legacy_otaa_keys_can_be_reused_without_github_secrets(self):
+        helper = (DIR / "herstel-ttn-keys.ps1").read_text(encoding="utf-8")
+        self.assertIn('RM_LOCAL_KEYS_PRESENT 1', self.src)
+        self.assertIn('RM_LOCAL_KEYS_PRESENT 0', self.src)
+        self.assertIn("RM_GPS_TTN" + chr(92) + "keys.h", helper)
+        self.assertIn("if (-not (Test-Path -LiteralPath $target -PathType Leaf))", helper)
+        self.assertIn("Copy-Item -LiteralPath $old -Destination $target", helper)
+        self.assertIn("Get-Content -LiteralPath $target -Raw", helper)
+        self.assertIn("waarde verborgen", helper)
+        self.assertTrue((DIR / "keys.example.h").is_file())
+        self.assertFalse((DIR / "keys.h").is_file())
+
     def test_backend_contract_and_no_false_delivery(self):
         self.assertIn("LoRaWAN.sendIfReady()", self.src)
         self.assertIn('appPort = 2', self.src)
