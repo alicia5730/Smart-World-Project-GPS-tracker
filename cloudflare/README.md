@@ -223,3 +223,36 @@ GPS-/LoRa-verbruik en batterijduur; LIS2DW12 INT1-wake-up en diepe slaap
 landelijke LoRaWAN-dekking, gecontracteerd zakelijk netwerk, gatewaycapaciteit,
 airtime/fair-use, migratieprocedure en totale aanschaf-/abonnement-/onderhoudskosten.
 Het gratis TTN Community-netwerk is alleen bedoeld voor het prototype.
+
+## Live trackerverbinding en verplaatsingsmeldingen
+
+Na migratie `0003_tracker_alerts.sql` zijn er drie **TTN-verbindingsstatussen**:
+*Actief* = laatste echte TTN-contact maximaal 30 uur geleden;
+*Inactief* = laatst ontvangen TTN-contact ouder dan 30 uur;
+*Onbekend* = er is nooit een TTN-uplink in D1 gezien. Handmatig geïmporteerde
+Excel-timestamps tellen NIET als bewijs van TTN-contact.
+
+Projectzonewaarschuwingen zijn afzonderlijk van die verbindingsstatus. Een
+tracker buiten een cirkelvormige projectgeofence (met 10 meter veiligheidsmarge)
+krijgt een zichtbaar alarmsignaal op het dashboard, ook als het apparaat nu
+inactief is. Het blijft een **laatst bekende** locatie, geen live tracking.
+
+Kleine verplaatsing: een wijziging van **10 meter of meer**, gemeten vanaf
+een bevestigde referentielocatie, verschijnt na **twee opeenvolgende
+consistent aangekomen GPS-fixes** (minstens 5 satellieten voor RM-GPS-v2).
+Zonder tweede fix is het alleen een kandidaat. Gewone GPS-ruis kan nog altijd
+vals alarm geven, vooral dicht bij gebouwen. Deze meldingen worden in D1
+opgeslagen en tot zeven dagen als recente melding beschikbaar gesteld. De
+dashboardfeed toont recente verplaatsingen en actuele zoneoverschrijdingen.
+
+Migratie vóór deployment uitvoeren op de **bestaande** database:
+
+```cmd
+cd cloudflare
+npx.cmd wrangler d1 migrations apply DB --remote
+npx.cmd wrangler deploy
+```
+
+Verander niet de OTAA-sleutels of webhook. De huidige firmware stuurt al
+nieuwe GPS-fixes bij beweging en 2 geplande berichten per 24 uur; geen
+nieuwe Arduino-upload is nodig voor deze dashboardfuncties.

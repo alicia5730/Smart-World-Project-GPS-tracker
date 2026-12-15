@@ -6,12 +6,12 @@ ROOT=Path(__file__).resolve().parents[1]
 class FullSchemaTests(unittest.TestCase):
     def setUp(self):
         self.db=sqlite3.connect(':memory:')
-        for p in (ROOT/'migrations'/'0001_init.sql', ROOT/'migrations'/'0002_dashboard_full.sql'):
+        for p in (ROOT/'migrations'/'0001_init.sql', ROOT/'migrations'/'0002_dashboard_full.sql', ROOT/'migrations'/'0003_tracker_alerts.sql'):
             self.db.executescript(p.read_text(encoding='utf-8'))
     def tearDown(self): self.db.close()
     def test_domain_tables_available(self):
         t={r[0] for r in self.db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        self.assertTrue({'events','tracker_state','projects','trackers','users','project_assignments','audit_logs','auth_enrollments','otp_login_attempts','tracker_history'}.issubset(t))
+        self.assertTrue({'events','tracker_state','projects','trackers','users','project_assignments','audit_logs','auth_enrollments','otp_login_attempts','tracker_history','tracker_movement_state','tracker_movement_alerts'}.issubset(t))
     def insert_event(self, key, received, valid, lat, lon, event_type):
         self.db.execute("""INSERT INTO events(dedup_key,application_id,dev_eui,device_id,received_at,gps_valid,latitude,longitude,event_type,motion,payload_version,f_cnt,session)
           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",(key,'rm-project','0011223344556677','rm-tracker-001',received,valid,lat,lon,event_type,int(event_type=='beweging'),'RM-GPS-v2',1,'x'))

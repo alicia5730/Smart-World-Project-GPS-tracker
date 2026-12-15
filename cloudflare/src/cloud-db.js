@@ -51,12 +51,18 @@ export async function snapshot(db, withAssignments = false) {
     db.prepare('SELECT id,dev_eui,materiaal,type,bordcode,project,locatie_naam,lat,lon,laatst_bijgewerkt,last_gps_at,batterij_pct,batterij_spanning FROM trackers ORDER BY id LIMIT 5500').all(),
     db.prepare('SELECT dev_eui,device_id,last_seen_at,last_event_type,last_motion,last_battery_v,last_satellites,last_gps_at,latitude,longitude,total_events FROM tracker_state ORDER BY dev_eui LIMIT 5500').all()
   ]);
+  const [movementRows, movementAlertsRows] = await Promise.all([
+    db.prepare('SELECT dev_eui,last_alert_at,last_alert_distance_m FROM tracker_movement_state ORDER BY dev_eui LIMIT 5500').all(),
+    db.prepare('SELECT id,dev_eui,received_at,gps_time,from_lat,from_lon,to_lat,to_lon,distance_m FROM tracker_movement_alerts WHERE received_at >= ? ORDER BY received_at DESC,id DESC LIMIT 25')
+      .bind(new Date(Date.now() - 7 * 86400000).toISOString()).all()
+  ]);
+  const movementMap = new Map((movementRows.results||[]).map(r=>[r.dev_eui.toUpperCase(),r]));
   const regMap = new Map((registered.results||[]).map(r=>[r.dev_eui.toUpperCase(),r]));
   const statusMap = new Map((live.results||[]).map(r=>[r.dev_eui.toUpperCase(),r]));
   const allEui=new Set([...regMap.keys(),...statusMap.keys()]);
   const trackers=[];
   for(const devEui of allEui){
-    const t=regMap.get(devEui), s=statusMap.get(devEui);
+    const t=regMap.get(devEui), s=statusMap.get(devEui), m=movementMap.get(devEui);
     const lat=s?.latitude ?? t?.lat ?? null, lon=s?.longitude ?? t?.lon ?? null;
     const last = s?.last_seen_at && (!t?.laatst_bijgewerkt || s.last_seen_at >= t.laatst_bijgewerkt) ? s.last_seen_at : t?.laatst_bijgewerkt || null;
     const gpsAt=s?.last_gps_at ?? t?.last_gps_at ?? null;
@@ -67,6 +73,9 @@ export async function snapshot(db, withAssignments = false) {
       bordcode:t?.bordcode || null, project:t?.project || '', registered: Boolean(t),
       locatieNaam:event === 'beweging' ? 'Beweging gedetecteerd (TTN)' : (event ? 'GPS via TTN' : t?.locatie_naam || 'Nog geen TTN-melding'),
       lat,lon,laatstBijgewerkt:last,laatsteGpsFix:gpsAt,
+      lastTtnContact:s?.last_seen_at || null,
+      lastMovementAt:m?.last_alert_at || null,
+      lastMovementMeters:m?.last_alert_distance_m ?? null,
       batterijPct:null, // voltages are uncalibrated; never fabricate a percentage
       batterijSpanning:s?.last_battery_v ?? t?.batterij_spanning ?? null,
        batterijStatus:batteryStatus(s?.last_battery_v ?? t?.batterij_spanning ?? null),
@@ -80,7 +89,12 @@ export async function snapshot(db, withAssignments = false) {
     for (const a of r.results||[]) { const arr=map.get(a.tracker_id) || []; if(arr.length<20) arr.push(a); map.set(a.tracker_id,arr); }
     for (const t of trackers) t.assignments=map.get(t.id) || [];
   }
-  return {version:1,projects,trackers};
+  return {version:2,generatedAt:new Date().toISOString(),projects,trackers,
+    movementAlerts:(movementAlertsRows.results||[]).map(a=>({
+      id:a.id,devEui:a.dev_eui,receivedAt:a.received_at,gpsTime:a.gps_time,
+      fromLat:a.from_lat,fromLon:a.from_lon,toLat:a.to_lat,toLon:a.to_lon,
+      distanceM:a.distance_m
+    }))};
 }
 export async function allData(db) {
   const s=await snapshot(db,true);

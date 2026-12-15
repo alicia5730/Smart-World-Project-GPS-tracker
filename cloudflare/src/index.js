@@ -2,6 +2,7 @@
 // GET /index.html, app.js, styles.css, live-data.js, tracker-usb.js and assets
 // are exact originals copied from dashboard-demo/ (only live-data.js is cloud-adapted).
 import { parseTtnUplink } from './payload.js';
+import { recordPositionChange } from './tracker-movement.js';
 import { safeEqual, randomBase32, randomToken, sha256, verifyTotp, makeSession,
   readSession, sessionCookie, clearCookie, normalizePhone, isDutchPhone, provisioning } from './totp.js';
 import * as store from './cloud-db.js';
@@ -120,6 +121,9 @@ async function inbound(request,env){
     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
     .bind(r.dedup_key,r.application_id,r.dev_eui,r.device_id,r.received_at,r.gps_time,r.gps_valid,
       r.latitude,r.longitude,r.event_type,r.motion,r.battery_v,r.satellites,r.payload_version,r.f_cnt,r.session).run();
+  // Also process a retried duplicate: an earlier attempt may have stored
+  // the event but failed before persisting its movement alert.
+  await recordPositionChange(env.DB,r);
   return json({ok:true,inserted:(out.meta?.changes||0)>0});
 }
 async function loginStart(request,env){
