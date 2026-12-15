@@ -38,7 +38,7 @@ class TFTContractTests(unittest.TestCase):
                         main.index("pollGps();"))
         self.assertLess(main.index("Radio.IrqProcess();"),
                         main.index("drawOverview();"))
-        self.assertIn("if(joined() && (movementPending || followupReady))", self.src)
+        self.assertRegex(self.src, r"if\s*\(\s*joined\(\)\s*&&\s*\(\s*movementPending\s*\|\|\s*followupReady\s*\)\s*\)")
         self.assertIn("static const uint32_t MOTION_REARM_IDLE = 30000UL;", self.src)
 
     def test_mac_busy_cannot_drop_motion_or_falsely_count_tx(self):
@@ -75,15 +75,16 @@ class TFTContractTests(unittest.TestCase):
         self.assertLess(self.src.index("Serial1.begin(115200,SERIAL_8N1,GPS_RX,GPS_TX);"),
                         self.src.index("display.st7735_init();"))
         self.assertIn("if(!GPS_DIAG_TFT_OFF && tftInitialized &&", self.src)
-        self.assertIn("digitalWrite(GPS_POWER,HIGH);", self.src)
-        self.assertNotIn("digitalWrite(GPS_POWER,LOW);", self.src)
+        self.assertRegex(self.src, r"digitalWrite\(\s*GPS_POWER\s*,\s*HIGH\s*\);")
+        self.assertNotRegex(self.src, r"digitalWrite\(\s*GPS_POWER\s*,\s*LOW\s*\);")
         self.assertIn("CHECKSUM_OK=%lu CHECKSUM_FOUT=%lu", self.src)
-
-if __name__ == "__main__":
-    unittest.main()
 
     def test_gps_checksum_diagnostics_available(self):
         """NMEA bytes alone do not prove valid GPS data; checksum counters diagnose UART."""
         self.assertIn("gps.passedChecksum()", self.src)
         self.assertIn("gps.failedChecksum()", self.src)
         self.assertIn("gps.sentencesWithFix()", self.src)
+
+
+if __name__ == "__main__":
+    unittest.main()
