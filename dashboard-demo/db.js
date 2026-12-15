@@ -128,48 +128,16 @@ function acknowledgeTrackerAlert(id) {
 
 function ensureSchemaUpToDate() {
   const projCols = db.prepare('PRAGMA table_info(projects)').all().map((c) => c.name);
+  // Nooit materiaalgegevens verwijderen bij een schemawijziging.
+  // Een oude schema-layout vereist een expliciete backup en aparte migratie.
   if (!projCols.includes('project_number')) {
-    db.exec(`
-      DROP TABLE IF EXISTS tracker_history;
-      DROP TABLE IF EXISTS trackers;
-      DROP TABLE IF EXISTS projects;
-      CREATE TABLE projects (
-        project_number TEXT PRIMARY KEY,
-        project TEXT UNIQUE NOT NULL,
-        plaats TEXT NOT NULL,
-        lat REAL NOT NULL,
-        lon REAL NOT NULL,
-        radius_km REAL NOT NULL DEFAULT 3.0,
-        status TEXT NOT NULL DEFAULT 'Actief',
-        created_at TEXT NOT NULL
-      );
-      CREATE TABLE trackers (
-        id TEXT PRIMARY KEY,
-        dev_eui TEXT UNIQUE NOT NULL,
-        materiaal TEXT NOT NULL,
-        type TEXT NOT NULL,
-        bordcode TEXT,
-        project TEXT,
-        locatie_naam TEXT,
-        lat REAL,
-        lon REAL,
-        laatst_bijgewerkt TEXT,
-        last_gps_at TEXT,
-        batterij_pct INTEGER,
-        batterij_spanning REAL
-      );
-      CREATE TABLE tracker_history (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        tracker_id TEXT NOT NULL,
-        tijd TEXT NOT NULL,
-        plaats TEXT NOT NULL,
-        lat REAL NOT NULL,
-        lon REAL NOT NULL,
-        FOREIGN KEY (tracker_id) REFERENCES trackers(id) ON DELETE CASCADE
-      );
-    `);
+    throw new Error(
+      'Verouderde projectdatabase gevonden. Opstarten gestopt om bestaande trackers te beschermen. ' +
+      'Maak een backup van rm-trackers.db (+ -wal / -shm) en voer een gecontroleerde migratie uit.'
+    );
   }
 }
+
 ensureSchemaUpToDate();
 
 function normalizeDevEui(raw) {
@@ -432,13 +400,13 @@ function importBulk({ projects = {}, trackers = [] }) {
       type = excluded.type,
       bordcode = excluded.bordcode,
       project = excluded.project,
-      locatie_naam = excluded.locatie_naam,
-      lat = excluded.lat,
-      lon = excluded.lon,
-      laatst_bijgewerkt = excluded.laatst_bijgewerkt,
-      last_gps_at = excluded.last_gps_at,
-      batterij_pct = excluded.batterij_pct,
-      batterij_spanning = excluded.batterij_spanning
+      locatie_naam = COALESCE(trackers.locatie_naam, excluded.locatie_naam),
+      lat = COALESCE(trackers.lat, excluded.lat),
+      lon = COALESCE(trackers.lon, excluded.lon),
+      laatst_bijgewerkt = COALESCE(trackers.laatst_bijgewerkt, excluded.laatst_bijgewerkt),
+      last_gps_at = COALESCE(trackers.last_gps_at, excluded.last_gps_at),
+      batterij_pct = COALESCE(trackers.batterij_pct, excluded.batterij_pct),
+      batterij_spanning = COALESCE(trackers.batterij_spanning, excluded.batterij_spanning)
   `);
 
   const clearHistory = db.prepare('DELETE FROM tracker_history WHERE tracker_id = ?');
@@ -484,8 +452,8 @@ function importBulk({ projects = {}, trackers = [] }) {
         t.batterijSpanning != null ? Number(t.batterijSpanning) : null
       );
 
-      if (hasCoords && Array.isArray(t.history) && t.history.length > 0) {
-        clearHistory.run(t.id);
+      if (hasCoords && !db.prepare('SELECT 1 FROM tracker_history WHERE tracker_id = ? LIMIT 1').get(t.id) && Array.isArray(t.history) && t.history.length > 0) {
+        // Bewaar echte GPS-historie; import mag deze niet verwijderen.
         for (const h of t.history) {
           insertHistory.run(t.id, h.tijd, h.plaats, Number(h.lat), Number(h.lon));
         }
