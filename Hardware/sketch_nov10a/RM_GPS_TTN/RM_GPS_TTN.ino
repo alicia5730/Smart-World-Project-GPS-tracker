@@ -3,6 +3,7 @@
 // Kies Wireless Tracker, LoRaWAN Region EU868, DevEUI CUSTOM.
 #include "LoRaWan_APP.h"
 #include "HT_TinyGPS++.h"
+#include "HT_st7735.h"
 #include <time.h>
 #include "keys.h"
 #include "gps_payload.h"
@@ -20,6 +21,43 @@ uint32_t appTxDutyCycle = 2UL * 60UL * 60UL * 1000UL;
 // Voor dagelijks gebruik: 24UL * 60UL * 60UL * 1000UL.
 
 TinyGPSPlus gps;
+HT_st7735 screen;
+// V1.1: GPIO3 voedt GPS EN TFT. Nooit uitzetten voor alleen het scherm.
+// GPIO21 bedient de backlight. Bewaar alle Serial-berichten.
+const uint8_t SCREEN_LED = 21, SCREEN_PORT = 3, SCREEN_COMMAND = 0xD1;
+const uint32_t SCREEN_TIMEOUT_MS = 30000UL; // maximaal 30 seconden zichtbaarheid
+bool screenOn = false;
+uint32_t screenUntil = 0;
+bool screenReady = false;
+
+void screenDetails() {
+  if (!screenOn || !screenReady) return;
+  screen.st7735_fill_screen(ST7735_BLACK);
+  screen.st7735_write_str(0, 0, String("RM GPS TRACKER"));
+  screen.st7735_write_str(0, 15, gps.location.isValid() ? String("GPS: FIX") : String("GPS: WACHTEN"));
+  screen.st7735_write_str(0, 30, String("LAT: ") + String(gps.location.lat(), 5));
+  screen.st7735_write_str(0, 45, String("LON: ") + String(gps.location.lng(), 5));
+  screen.st7735_write_str(0, 60, String("TTN EU868 / OTAA"));
+}
+
+void setScreen(bool on) {
+  screenOn = on;
+  digitalWrite(SCREEN_LED, on ? HIGH : LOW);
+  if (on) {
+    screenUntil = millis() + SCREEN_TIMEOUT_MS;
+    screenDetails();
+  }
+  Serial.printf("Tracker scherm: %s\n", on ? "30 seconden AAN" : "UIT");
+}
+
+// TTN downlink: FPort 3, 0xD1 0x01 = 30 s tonen, 0xD1 0x00 = direct uit.
+extern "C" void downLinkDataHandle(McpsIndication_t *message) {
+  if (!message || !message->RxData || message->Port != SCREEN_PORT ||
+      message->BufferSize != 2 || message->Buffer[0] != SCREEN_COMMAND ||
+      message->Buffer[1] > 1) return;
+  setScreen(message->Buffer[1] == 1);
+}
+
 const int GNSS_POWER = 3, GNSS_RX = 33, GNSS_TX = 34;
 uint32_t lastNotice = 0;
 
@@ -50,7 +88,7 @@ uint32_t gpsUtc() {
 bool prepareCoordinates() {
   if (!gps.location.isValid() || gps.location.age() > 5000) return false;
   if (!encodeGps(gps.location.lat(), gps.location.lng(), gpsUtc(), appData)) return false;
-  appDataSize = 14;
+  appDataSize = 14; // Behoud bestaande GPS-v1 payload zonder extra bytes.
   Serial.printf("GPS gereed: %.6f, %.6f. LoRaWAN verzending aangevraagd.\n", gps.location.lat(), gps.location.lng());
   return true;
 }
@@ -68,11 +106,17 @@ void setup() {
   Mcu.begin(HELTEC_BOARD, SLOW_CLK_TPYE);
   setenv("TZ", "UTC0", 1); tzset();
   pinMode(GNSS_POWER, OUTPUT); digitalWrite(GNSS_POWER, HIGH);
+  pinMode(SCREEN_LED, OUTPUT); digitalWrite(SCREEN_LED, LOW);
+  // TFT wordt eenmalig geinitialiseerd, daarna standaard donker.
+  screen.st7735_init();
+  screenReady = true;
+  setScreen(false);
   Serial1.setRxBufferSize(2048);
   Serial1.begin(115200, SERIAL_8N1, GNSS_RX, GNSS_TX);
   Serial.println("Start GPS + TTN OTAA. Test buiten met beide antennes aangesloten.");
 }
 void loop() {
+  if (screenOn && (int32_t)(millis() - screenUntil) >= 0) setScreen(false);
   while (Serial1.available()) gps.encode(Serial1.read());
   switch (deviceState) {
     case DEVICE_STATE_INIT:
@@ -100,6 +144,13 @@ void loop() {
       deviceState = DEVICE_STATE_SLEEP;
       break;
     case DEVICE_STATE_SLEEP:
+      // Schermverlichting niet laten aanstaan tijdens LoRaWAN-slaap.
+      if (screenOn) {
+        while ((int32_t)(millis() - screenUntil) < 0) {
+          delay(50); // alleen na een expliciete gebruikersaanvraag
+        }
+        setScreen(false);
+      }
       LoRaWAN.sleep(loraWanClass);
       break;
     default:
