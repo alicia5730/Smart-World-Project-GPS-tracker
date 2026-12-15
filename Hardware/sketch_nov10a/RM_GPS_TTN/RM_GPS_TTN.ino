@@ -29,18 +29,26 @@ const uint32_t SCREEN_TIMEOUT_MS = 30000UL; // maximaal 30 seconden zichtbaarhei
 bool screenOn = false;
 uint32_t screenUntil = 0;
 bool screenReady = false;
+bool gpsPowered = true;
 
 void screenDetails() {
   if (!screenOn || !screenReady) return;
   screen.st7735_fill_screen(ST7735_BLACK);
   screen.st7735_write_str(0, 0, String("RM GPS TRACKER"));
-  screen.st7735_write_str(0, 15, gps.location.isValid() ? String("GPS: FIX") : String("GPS: WACHTEN"));
+  screen.st7735_write_str(0, 15, gps.location.isValid() && gps.location.age() < 5000 ? String("GPS: FIX") : String("GPS: LAATSTE FIX"));
   screen.st7735_write_str(0, 30, String("LAT: ") + String(gps.location.lat(), 5));
   screen.st7735_write_str(0, 45, String("LON: ") + String(gps.location.lng(), 5));
   screen.st7735_write_str(0, 60, String("TTN EU868 / OTAA"));
 }
 
 void setScreen(bool on) {
+  // Bij uitgeschakelde Vext eerst GPS/TFT voeding kort inschakelen.
+  if (on && !gpsPowered) {
+    digitalWrite(3, HIGH);
+    gpsPowered = true;
+    delay(20);
+    screen.st7735_init();
+  }
   screenOn = on;
   digitalWrite(SCREEN_LED, on ? HIGH : LOW);
   if (on) {
@@ -110,6 +118,7 @@ void setup() {
   // TFT wordt eenmalig geinitialiseerd, daarna standaard donker.
   screen.st7735_init();
   screenReady = true;
+  digitalWrite(GNSS_POWER, HIGH); // TFT init mag GPS-voeding niet uitlaten.
   setScreen(false);
   Serial1.setRxBufferSize(2048);
   Serial1.begin(115200, SERIAL_8N1, GNSS_RX, GNSS_TX);
@@ -127,6 +136,11 @@ void loop() {
       LoRaWAN.join();
       break;
     case DEVICE_STATE_SEND:
+      if (!gpsPowered) {
+        digitalWrite(GNSS_POWER, HIGH);
+        gpsPowered = true;
+        delay(20);
+      }
       if (!prepareCoordinates()) {
         if (millis() - lastNotice >= 10000) {
           lastNotice = millis();
@@ -136,6 +150,12 @@ void loop() {
         break;
       }
       LoRaWAN.send();
+      // GNSS hoeft pas bij de volgende geplande locatiebepaling weer aan.
+      // Let op: GPIO3 schakelt tegelijk de TFT-voeding uit.
+      if (!screenOn) {
+        digitalWrite(GNSS_POWER, LOW);
+        gpsPowered = false;
+      }
       deviceState = DEVICE_STATE_CYCLE;
       break;
     case DEVICE_STATE_CYCLE:
@@ -150,6 +170,10 @@ void loop() {
           delay(50); // alleen na een expliciete gebruikersaanvraag
         }
         setScreen(false);
+      }
+      if (gpsPowered) {
+        digitalWrite(GNSS_POWER, LOW);
+        gpsPowered = false;
       }
       LoRaWAN.sleep(loraWanClass);
       break;
