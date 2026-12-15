@@ -499,7 +499,9 @@
     if(countNode)countNode.textContent=String(messages.length);
     const panel=document.getElementById('tracker-alert-list');
     if(!panel)return;
-    const visible=messages.slice(0,10);
+    // Even bij honderden zone-alarmen blijven verse verplaatsingen zichtbaar.
+    const visible=messages.filter(m=>m.kind==='zone').slice(0,5)
+      .concat(messages.filter(m=>m.kind==='change').slice(0,5));
     const signature=JSON.stringify(visible);
     if(signature===lastAlertDigest)return;
     lastAlertDigest=signature;
@@ -536,7 +538,10 @@
 
   function applySnapshot(body) {
     if (!body || !Array.isArray(body.trackers)) throw new Error('Ongeldige live-API respons');
-    const dataDigest = JSON.stringify(body);
+    // Status kan na 30 uur ook zonder nieuw bericht veranderen. Update de UI
+    // minstens elke minuut, maar herteken niet 4.000 markers elke 20 seconden.
+    const dataDigest = JSON.stringify([body.projects,body.trackers,body.movementAlerts,
+      Math.floor(Date.now() / 60000)]);
     if (dataDigest === lastDataDigest) return;
     lastDataDigest = dataDigest;
 
