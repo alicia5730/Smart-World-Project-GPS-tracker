@@ -23,10 +23,11 @@ function totp(secret){
   const n=((((digest[offset]&127)<<24)|(digest[offset+1]<<16)|(digest[offset+2]<<8)|digest[offset+3])%1000000);
   return String(n).padStart(6,'0');
 }
-function envelope({fix=true,reason=2,counter=7,time=new Date()}={}){
+function envelope({fix=true,reason=2,counter=7,time=new Date(),latitude=52.090123,longitude=5.123456}={}){
   const bytes=new Uint8Array(18),v=new DataView(bytes.buffer);
   bytes[0]=2;bytes[1]=(fix?1:0)|(reason===2?2:0)|4;
-  v.setInt32(2,fix?52090123:0,false);v.setInt32(6,fix?5123456:0,false);
+  v.setInt32(2,fix?Math.round(latitude*1000000):0,false);
+  v.setInt32(6,fix?Math.round(longitude*1000000):0,false);
   v.setUint32(10,fix?Math.floor(time.getTime()/1000):0,false);
   v.setUint16(14,3994,false);bytes[16]=fix?8:0;bytes[17]=reason;
   return {end_device_ids:{dev_eui:'0011223344556677',device_id:'rm-tracker-001',application_ids:{application_id:'rm-project'}},
@@ -87,6 +88,27 @@ async function main(){
   assert.equal(t.locatieNaam,'Beweging gedetecteerd (TTN)');assert.equal(t.batterijSpanning,3.994);
   const events=await json(await req('/api/trackers/0011223344556677/events',{session:cookie}));
   assert.equal(events.events.length,2);assert.equal(events.history.length,1);
+  assert.equal(snap.movementAlerts.length,0,'no movement alarm on the first GPS fix');
+  assert.equal(typeof t.lastTtnContact,'string','health uses real TTN receipt, not Excel time');
+  console.log('E2E: two consistent >10m fixes trigger a persisted GPS-change alert');
+  const moved1=envelope({fix:true,reason:1,counter:9,
+    time:new Date(Date.now()+1000),latitude:52.09035,longitude:5.123456});
+  r=await req('/api/ttn/uplink',{method:'POST',auth:true,body:moved1});
+  assert.equal(r.status,200,'first moved GPS fix rejected');
+  let movementSnap=await json(await req('/api/trackers',{session:cookie}));
+  assert.equal(movementSnap.movementAlerts.length,0,'single GPS jump must not raise a false alert');
+  const moved2=envelope({fix:true,reason:1,counter:10,
+    time:new Date(Date.now()+60000),latitude:52.090351,longitude:5.123457});
+  r=await req('/api/ttn/uplink',{method:'POST',auth:true,body:moved2});
+  assert.equal(r.status,200,'second moved GPS fix rejected');
+  movementSnap=await json(await req('/api/trackers',{session:cookie}));
+  assert.equal(movementSnap.movementAlerts.length,1,'confirmed movement alert missing in D1');
+  assert.ok(movementSnap.movementAlerts[0].distanceM>=20,'travelled metres incorrect');
+  assert.ok(movementSnap.trackers[0].lastMovementMeters>=20,'movement state not in dashboard API');
+  const movedDup=await json(await req('/api/ttn/uplink',{method:'POST',auth:true,body:moved2}));
+  assert.equal(movedDup.inserted,false,'duplicate must not create another movement');
+  movementSnap=await json(await req('/api/trackers',{session:cookie}));
+  assert.equal(movementSnap.movementAlerts.length,1,'duplicate movement alert persisted');
   console.log('E2E: admin role and create employee');
   const employee=await json(await req('/api/admin/users',{method:'POST',session:cookie,body:{phone:'0612345679',name:'Medewerker',role:'viewer'}}));
   assert.equal(employee.ok,true);assert.ok(employee.activationCode?.length>20);
@@ -97,6 +119,6 @@ async function main(){
   const readonlyCookie=other.headers.get('set-cookie').split(';')[0];
   assert.equal((await req('/api/projects',{method:'POST',session:readonlyCookie,body:{project:'Verboden'}})).status,403);
   assert.equal((await req('/api/admin/users',{session:readonlyCookie})).status,403);
-  console.log('E2E succesvol: QR/TOTP, rollen, projecten, TTN webhook, D1, idempotency, behoud GPS-fix.');
+  console.log('E2E succesvol: QR/TOTP, rollen, TTN webhook, D1, idempotency, bevestigde GPS-verplaatsingen.');
 }
 main().catch(e=>{console.error('E2E FAILED',e);process.exit(1);});
