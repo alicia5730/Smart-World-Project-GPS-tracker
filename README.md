@@ -5,7 +5,7 @@
 [![GPS pipeline tests](https://github.com/alicia5730/Smart-World-Project-GPS-tracker/actions/workflows/test-gps-pipeline.yml/badge.svg?branch=fix%2Fgps-motion-ttn-pipeline)](https://github.com/alicia5730/Smart-World-Project-GPS-tracker/actions/workflows/test-gps-pipeline.yml)
 [![Cloudflare dashboard tests](https://github.com/alicia5730/Smart-World-Project-GPS-tracker/actions/workflows/cloudflare-gps-check.yml/badge.svg?branch=fix%2Fgps-motion-ttn-pipeline)](https://github.com/alicia5730/Smart-World-Project-GPS-tracker/actions/workflows/cloudflare-gps-check.yml)
 
-> **Status: werkend prototype / pilot, niet productiegevalideerd.** Echte Heltec-uplinks met GPS en beweging zijn op 15 december 2026 via The Things Network ontvangen en in Cloudflare D1 teruggevonden. Softwarematige CI-tests zijn geslaagd; dat is geen garantie voor batterijduur, radiodekking, alle schermdownlinks of gebruik met duizenden trackers.
+> **Status: werkend prototype / pilot, niet productiegevalideerd.** Echte Heltec-uplinks met GPS en beweging zijn op 15 december 2026 via The Things Network ontvangen en in Cloudflare D1 teruggevonden. De **Cloudflare-tests slagen**; de GPS-pipeline-CI is na recente verwijderingen van oude firmware-/helperbestanden nog **niet groen** (de contracttests verwijzen naar die verwijderde bestanden). Dit is geen garantie voor batterijduur, radiodekking, schermdownlinks of gebruik met duizenden trackers.
 
 Smart World GPS Tracker koppelt fysieke verkeersmaterialen (zoals borden, bakens en hekken) aan GPS-trackers. De trackers registreren hun locatie, detecteren beweging en verzenden compacte LoRaWAN-berichten. Een beveiligd dashboard toont materialen, projecten, kaartlocaties, laatste TTN-contacten, bewegingsmeldingen en indicatieve accuspanning.
 
@@ -181,15 +181,33 @@ Een succesvolle API-respons betekent **in de TTN-wachtrij**, niet dat de tracker
 
 ### TTN-sleutels voor firmware
 
-De firmware verwacht een **lokaal** `keys.h` in **dezelfde map als de geopende `.ino`**. Gebruik [`keys.example.h`](Hardware/sketch_nov10a/RM_GPS_TTN_Display/keys.example.h) als sjabloon. De instellingen zijn:
+De firmware verwacht **lokaal** het bestand `keys.h` **naast de geopende `RM_GPS_TTN_Display.ino`**. Dit geheimenbestand staat **niet** op GitHub. Maak het op je eigen computer met deze structuur; neem de echte waarden over uit de TTN-console (zonder ze te delen):
+
+~~~cpp
+#pragma once
+const char *TTN_DEV_EUI  = "16_HEX_TEKENS_UIT_TTN";
+const char *TTN_JOIN_EUI = "16_HEX_TEKENS_UIT_TTN";
+const char *TTN_APP_KEY  = "32_HEX_TEKENS_UIT_TTN";
+~~~
+
+De drie waarden zijn:
 
 - `TTN_DEV_EUI` — 16 hextekens.
 - `TTN_JOIN_EUI` — 16 hextekens.
 - `TTN_APP_KEY` — 32 hextekens.
 
-Dit zijn **OTAA-apparaatgegevens**, **niet** de API-key voor Cloudflare-downlinks. `keys.h` is uitgesloten van Git. De oude sketchmap `RM_GPS_TTN/` heeft zijn **eigen** `keys.h`; die wordt niet automatisch door de display-sketch gelezen.
+Dit zijn **OTAA-apparaatgegevens**, **niet** de API-key voor Cloudflare-downlinks. `keys.h` blijft uitgesloten van Git. De **oude** firmwaremappen en de eerdere sleutelsjabloon/herstelhelper zijn tijdens een repo-opruiming verwijderd; die staan dus niet meer in deze branch. Een eventuele oude `RM_GPS_TTN/keys.h` op je **eigen computer** wordt niet automatisch ingeladen.
 
-Is `keys.h` nog alleen in de oude sketch aanwezig? Gebruik lokaal [`herstel-ttn-keys.ps1`](Hardware/sketch_nov10a/RM_GPS_TTN_Display/herstel-ttn-keys.ps1). Dit script kopieert oude lokale waarden uitsluitend als het nieuwe bestand ontbreekt en toont geen sleutelwaarden.
+Als je bestaande, geldige oude `keys.h` lokaal nog hebt, kun je deze veilig alleen naar de huidige sketchmap kopiëren als het doelbestand ontbreekt:
+
+~~~powershell
+cd Hardware\sketch_nov10a\RM_GPS_TTN_Display
+if (!(Test-Path .\keys.h) -and (Test-Path ..\RM_GPS_TTN\keys.h)) {
+  Copy-Item ..\RM_GPS_TTN\keys.h .\keys.h
+}
+~~~
+
+Controleer het formaat zonder sleutels te tonen en **flash de huidige display-sketch opnieuw**. Alleen een bestand kopiëren verandert de reeds geüploade firmware niet.
 
 **Hashen vervangt de OTAA AppKey niet.** Het apparaat heeft de oorspronkelijke sleutel nodig voor de join; een bestands-SHA-256 kan uitsluitend integriteit controleren. Als sleutels ooit in Git-geschiedenis stonden, moet de AppKey in TTN worden **geroteerd**.
 
@@ -461,6 +479,8 @@ GitHub Actions bevat:
 - [Cloudflare GPS Full Dashboard CI](.github/workflows/cloudflare-gps-check.yml) — payload, auth, schema en lokale Worker-E2E.
 - [Deploy GPS dashboard to Cloudflare](.github/workflows/deploy-cloudflare.yml) — bestaande Worker/assets; vereist GitHub Actions-secrets `CLOUDFLARE_API_TOKEN` en `CLOUDFLARE_ACCOUNT_ID`. Zonder deze secrets **geen** automatische deployment; handmatig `wrangler deploy` blijft mogelijk.
 
+**Huidige CI-status (december 2026):** de Cloudflare-pipeline is groen. De GPS-pipeline faalt op ontbrekende **oude** bestanden na de commits die `RM_GPS_TTN/`, `RM_Battery_Test/` en de keys-herstelhelper verwijderden; enkele statische contracttests verwachten die bestanden nog. Dit is een **test-/repositoryregressie**, niet op zichzelf bewijs dat de nieuwe Heltec-uplinks niet werken. Werk die tests afzonderlijk bij of herstel de bestanden bewust; draai niet stilzwijgend het opruimen terug.
+
 **Tests zijn geen vervanging voor radioproeven.** Een echte end-to-end-controle is:
 
 1. Heltec Serial Monitor: `TTN JOIN GELUKT` / `joined`.
@@ -497,9 +517,7 @@ Smart-World-Project-GPS-tracker/
 ├── .github/workflows/             # CI, tests en optionele Cloudflare-deployment
 ├── Hardware/
 │   ├── sketch_nov10a/
-│   │   ├── RM_GPS_TTN_Display/     # Primaire Heltec GPS/TTN/TFT-firmware
-│   │   ├── RM_GPS_TTN/             # Eerdere GPS/TTN-firmware
-│   │   └── RM_Battery_Test/        # Hardware-/batterijproeven
+│   │   └── RM_GPS_TTN_Display/     # Actuele Heltec GPS/TTN/TFT-firmware
 │   ├── data/
 │   │   ├── TTN_decoder_v2.js      # Optionele TTN payloadformatter
 │   │   ├── rm_payload.py          # Python payloaddecoder
