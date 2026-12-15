@@ -425,17 +425,10 @@ function importBulk({ projects = {}, trackers = [] }) {
       materiaal = excluded.materiaal,
       type = excluded.type,
       bordcode = excluded.bordcode,
-      project = excluded.project,
-      locatie_naam = excluded.locatie_naam,
-      lat = excluded.lat,
-      lon = excluded.lon,
-      laatst_bijgewerkt = excluded.laatst_bijgewerkt,
-      last_gps_at = excluded.last_gps_at,
-      batterij_pct = excluded.batterij_pct,
-      batterij_spanning = excluded.batterij_spanning
+      project = excluded.project
+      -- Live GPS/contact/battery columns remain unchanged on existing trackers.
   `);
 
-  const clearHistory = db.prepare('DELETE FROM tracker_history WHERE tracker_id = ?');
   const insertHistory = db.prepare(
     'INSERT INTO tracker_history (tracker_id, tijd, plaats, lat, lon) VALUES (?, ?, ?, ?, ?)'
   );
@@ -461,7 +454,10 @@ function importBulk({ projects = {}, trackers = [] }) {
     for (const t of trackers) {
       const cleanEui = normalizeDevEui(t.devEui);
       if (!cleanEui) continue;
-      const hasCoords = Number.isFinite(Number(t.lat)) && Number.isFinite(Number(t.lon));
+      const hasCoords = t.lat != null && t.lon != null && t.lat !== '' && t.lon !== '' &&
+        Number.isFinite(Number(t.lat)) && Number.isFinite(Number(t.lon)) &&
+        Math.abs(Number(t.lat)) <= 90 && Math.abs(Number(t.lon)) <= 180 &&
+        !(Number(t.lat) === 0 && Number(t.lon) === 0);
       upsertTracker.run(
         t.id,
         cleanEui,
@@ -478,10 +474,12 @@ function importBulk({ projects = {}, trackers = [] }) {
         t.batterijSpanning != null ? Number(t.batterijSpanning) : null
       );
 
-      if (hasCoords && Array.isArray(t.history) && t.history.length > 0) {
-        clearHistory.run(t.id);
+      // Importhistorie alleen initialiseren als deze tracker nog geen geschiedenis heeft.
+      if (hasCoords && Array.isArray(t.history) && t.history.length > 0 &&
+          !db.prepare('SELECT 1 FROM tracker_history WHERE tracker_id = ? LIMIT 1').get(t.id)) {
         for (const h of t.history) {
-          insertHistory.run(t.id, h.tijd, h.plaats, Number(h.lat), Number(h.lon));
+          if (h.tijd && Number.isFinite(Number(h.lat)) && Number.isFinite(Number(h.lon)))
+            insertHistory.run(t.id, h.tijd, h.plaats || 'Excel', Number(h.lat), Number(h.lon));
         }
       }
     }
