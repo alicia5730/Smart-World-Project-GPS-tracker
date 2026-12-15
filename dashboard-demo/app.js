@@ -819,8 +819,6 @@ async function loadWorkbookFromArrayBuffer(buffer) {
 
   const trackersSheetName = wb.Sheets['Trackers'] ? 'Trackers' : wb.SheetNames[0];
   const rawTrackers = XLSX.utils.sheet_to_json(wb.Sheets[trackersSheetName]);
-  const nowMs = Date.now();
-
   const parsedTrackers = rawTrackers.map((r, idx) => {
     const item = {
       id: String(r.id || `RM-TRK-${String(idx + 1).padStart(4, '0')}`),
@@ -829,11 +827,12 @@ async function loadWorkbookFromArrayBuffer(buffer) {
       type: String(r.type || 'Bord'),
       project: String(r.project || 'Onbekend'),
       locatieNaam: String(r.locatieNaam || 'Onbekend'),
-      lat: Number(r.lat),
-      lon: Number(r.lon),
-      laatstBijgewerkt: r.laatstBijgewerkt || new Date(nowMs).toISOString(),
-      batterijPct: Number(r.batterijPct ?? 100),
-      batterijSpanning: Number(r.batterijSpanning ?? 3.6)
+      // Import mag geen live contact, GPS-fix of batterijstatus verzinnen.
+      lat: r.lat == null || r.lat === '' ? null : Number(r.lat),
+      lon: r.lon == null || r.lon === '' ? null : Number(r.lon),
+      laatstBijgewerkt: r.laatstBijgewerkt || null,
+      batterijPct: r.batterijPct == null || r.batterijPct === '' ? null : Number(r.batterijPct),
+      batterijSpanning: r.batterijSpanning == null || r.batterijSpanning === '' ? null : Number(r.batterijSpanning)
     };
     item.history = parseHistory(r.historyJson, item);
     return item;
