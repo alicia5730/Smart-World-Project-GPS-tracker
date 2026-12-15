@@ -7,7 +7,7 @@ const db = require('./db');
 
 const PORT = process.env.PORT !== undefined ? Number(process.env.PORT) : 8080;
 const HOST = process.env.HOST || '127.0.0.1'; // bind lokaal; externe hosting vereist HTTPS
-const INITIAL_ADMIN_PHONE = '0683143242';
+const INITIAL_ADMIN_PHONE = process.env.RM_INITIAL_ADMIN_PHONE || ''; // nieuw account alleen bij expliciete configuratie
 const CONFIG_PATH = process.env.RM_AUTH_CONFIG_PATH
   ? path.resolve(process.env.RM_AUTH_CONFIG_PATH)
   : path.join(__dirname, '.auth-config.json');
@@ -149,7 +149,7 @@ function otpFailed(req) {
 function otpSucceeded(req) {
   otpFailures.delete(req.socket.remoteAddress || 'unknown');
 }
-db.ensureInitialAdmin(INITIAL_ADMIN_PHONE, authConfig.totpSecret, authConfig.isPaired);
+if (INITIAL_ADMIN_PHONE) db.ensureInitialAdmin(INITIAL_ADMIN_PHONE, authConfig.totpSecret, authConfig.isPaired);
 
 function normalizeDutchPhone(raw) {
   return db.normalizeDutchPhone(raw);
