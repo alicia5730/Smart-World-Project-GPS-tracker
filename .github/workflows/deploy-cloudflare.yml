@@ -1,0 +1,63 @@
+name: Deploy GPS dashboard to Cloudflare
+on:
+  push:
+    branches:
+      - fix/gps-motion-ttn-pipeline
+    paths:
+      - 'cloudflare/src/**'
+      - 'cloudflare/public/**'
+      - 'cloudflare/package.json'
+      - 'cloudflare/package-lock.json'
+      - 'cloudflare/wrangler.toml'
+      - '.github/workflows/deploy-cloudflare.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gps-cloudflare-production
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - name: Checkout the GPS Motion pipeline branch
+        uses: actions/checkout@v4
+      - name: Require existing Cloudflare deployment credentials
+        shell: bash
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
+            echo "::error::Set repository Actions secrets CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID. No deploy attempted."
+            exit 1
+          fi
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: cloudflare/package-lock.json
+      - name: Install exact Worker dependencies
+        run: npm ci --prefix cloudflare --no-audit --no-fund
+      - name: Check existing Worker and D1 binding (no database creation)
+        shell: bash
+        run: |
+          grep -q '^name = "rm-gps-tracker"$' cloudflare/wrangler.toml
+          grep -q '^binding = "DB"$' cloudflare/wrangler.toml
+          grep -q '^database_name = "rm-gps-cloud"$' cloudflare/wrangler.toml
+          grep -Eq '^database_id = "[0-9a-f-]{36}"$' cloudflare/wrangler.toml
+      - name: Run existing Worker regression tests
+        run: npm test --prefix cloudflare
+      - name: Validate SQL schemas locally only
+        run: |
+          python3 cloudflare/tests/test_schema.py
+          python3 cloudflare/tests/test_full_schema.py
+      - name: Deploy only Worker code/assets to EXISTING D1 binding
+        working-directory: cloudflare
+        run: npx wrangler deploy --config wrangler.toml
+        # Intentionally NO wrangler d1 migrations apply or d1 create.
+        # All existing D1 tracker, admin and GPS event records remain in place.
