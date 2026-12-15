@@ -389,7 +389,7 @@ void serialOverview() {
       (ttnConfigOK&&deviceState!=DEVICE_STATE_INIT&&joined())?"JA":"NEE",
       (unsigned long)txRequestCount);
   Serial.printf("GPS DIAG TFT=%s NMEA_CHARS=%lu CHECKSUM_OK=%lu CHECKSUM_FOUT=%lu FIX_ZINNEN=%lu SAT_AGE_MS=%lu\n",
-    GPS_DIAG_TFT_OFF?"UIT":"AAN",
+    GPS_DIAG_TFT_OFF?"UIT":(tftInitialized?"AAN":"WACHT_OP_JOIN"),
     (unsigned long)gps.charsProcessed(), (unsigned long)gps.passedChecksum(),
     (unsigned long)gps.failedChecksum(), (unsigned long)gps.sentencesWithFix(),
     (unsigned long)(gps.satellites.isValid()?gps.satellites.age():0));
