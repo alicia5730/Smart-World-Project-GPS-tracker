@@ -9,8 +9,11 @@ server.js en app.js aangesloten op live-data.js.
 ## Hoe de gegevens stromen
 
 Heltec Wireless Tracker V1.1 + DFRobot LIS2DW12 -> LoRaWAN EU868/OTAA ->
-The Things Stack (TTN) -> Python MQTT-ontvanger -> SQLite gps_tracking.db ->
-atomische JSON-snapshot -> ingelogde Node.js API -> SSE -> bestaand dashboard.
+The Things Stack (TTN) -> Python MQTT-ontvanger ->
+**één SQLite-database Hardware/data/gps_tracking.db** (TTN events plus
+projecten, materialen en gebruikers) -> live JSON-snapshot ->
+ingelogde Node.js API (combineert die snapshot met de geregistreerde
+metadata uit DEZELFDE database) -> SSE -> bestaand dashboard.
 
 Daarnaast actualiseert Python **op een aparte achtergrondthread** de bestaande
 dashboard-demo/data/trackers.xlsx met dezelfde twaalf kolommen. **Deze Excel-export
@@ -47,9 +50,11 @@ losse millis()- en pc-kloktijden te reconstrueren. Vergelijk met de
 TTN Live data received_at en test buiten met beide antennes aangesloten.
 
 
-**Demo-trackerregels worden nooit in de live-API getoond.** Alleen DevEUI's
-waarvan daadwerkelijk TTN-metingen in SQLite staan, verschijnen. Een echte
-tracker zonder eerste GPS-fix kan in de tabel staan, maar nog niet op de kaart.
+**Demo-trackerregels mogen niet in de live-API terechtkomen.** TTN-DevEUI's
+uit echte events en door medewerkers bewust geregistreerde materialen zijn
+zichtbaar. Import van oude voorbeeld-Excelbestanden kan alsnog voorbeeld-
+registraties creëren; importeer uitsluitend gecontroleerde RM-gegevens.
+Een tracker zonder eerste GPS-fix staat in de tabel, nog niet op de kaart.
 
 Het dashboard onderscheidt:
 - Laatste TTN-contact (beweging mag zonder GPS-fix);
@@ -75,6 +80,81 @@ Het dashboard onderscheidt:
    hosten vereist afzonderlijke HTTPS/reverse proxy, netwerk- en
    gebruikersbeveiliging.
 5. Commit nooit keys.h, .auth-config.json, gps_tracking.db of JSON-snapshots.
+
+## BELANGRIJK: oude dashboard-database veilig migreren VOOR git pull
+
+In een recente merge uit main stonden onbedoeld twee SQLite-bestanden naast
+elkaar: dashboard-demo/data/rm-trackers.db (projecten/gebruikers) en
+Hardware/data/gps_tracking.db (TTN-historie). De **enige operationele database
+is nu Hardware/data/gps_tracking.db**. De bestanden rm-trackers.db,
+rm-trackers.db-wal en rm-trackers.db-shm zijn uit Git-tracking verwijderd.
+Dit verwijdert GEEN Git-geschiedenis, maar Git kan die oude bestanden bij
+updaten van je lokale checkout wel verwijderen. **Maak eerst een back-up!**
+
+Windows PowerShell, vanaf de repository-root, voordat je de branch bijwerkt:
+
+    # 1. Stop Python TTN-ontvanger, Node en SQLite-viewers met Ctrl+C.
+    $backup = Join-Path $env:USERPROFILE "Desktop\RM-GPS-backup-$(Get-Date -Format yyyyMMdd-HHmmss)"
+    New-Item -ItemType Directory -Force $backup | Out-Null
+    New-Item -ItemType Directory -Force (Join-Path $backup "legacy-dashboard") | Out-Null
+    New-Item -ItemType Directory -Force (Join-Path $backup "ttn") | Out-Null
+    Copy-Item "dashboard-demo\data\rm-trackers.db*" (Join-Path $backup "legacy-dashboard") -ErrorAction SilentlyContinue
+    Copy-Item "Hardware\data\gps_tracking.db*" (Join-Path $backup "ttn") -ErrorAction SilentlyContinue
+    Copy-Item "dashboard-demo\.auth-config.json" $backup -ErrorAction SilentlyContinue
+    Write-Host "Back-up staat in $backup"
+
+Sla voor het migreren ook je lokale keys.h veilig op. Kopieer **.db én
+de -wal/-shm-bestanden samen**, alleen als de programma's gestopt zijn.
+Controleer of de bestanden werkelijk in de back-upmap staan.
+
+Daarna pas de huidige branch ophalen:
+
+    git fetch origin
+    git switch fix/gps-motion-ttn-pipeline
+    git pull --ff-only origin fix/gps-motion-ttn-pipeline
+
+Als Git klaagt over gewijzigde rm-trackers.db-wal/-shm in je werkboom,
+controleer de back-up en sluit alle processen. Verwijder niet zomaar je
+gps_tracking.db en voer geen git clean -fdx uit. GitHub Desktop kan
+de gewijzigde *oude* databasebestanden na de back-up ongedaan maken
+voordat de checkout wordt bijgewerkt.
+
+Migreer daarna één keer bestaande admin-gebruikers, projecten en materiaalregistraties:
+
+    node .\dashboard-demo\migrate-legacy-db.js "$backup\legacy-dashboard\rm-trackers.db"
+
+Dit script heeft de bron alleen-lezen open, voegt ontbrekende administratie
+toe en laat bestaande TTN-events ongemoeid. Er worden géén onbetrouwbare
+demo-GPS-meetgeschiedenissen overgenomen. Controleer het migratieverslag:
+rijen die al bestaan worden overgeslagen. Is de oude admin-DB leeg, dan
+hoef je deze migratie niet uit te voeren.
+
+**Let op:** na de opschoning is de oude rm-trackers.db geen actieve database
+meer. Start Python en het dashboard pas nadat je deze stappen hebt afgerond.
+
+## Heltec automatisch herkennen en registreren
+
+- Flash de nieuwe RM_GPS_TTN.ino. Die antwoordt via USB-Serial op
+  RM_IDENTIFY met RM_HELTEC_READY fw=v2 (nooit OTAA-geheimen).
+- Open het dashboard via http://localhost:8080 in Chrome/Edge.
+- Sluit Arduino Serial Monitor af (de USB COM-poort mag niet in gebruik zijn).
+- Log in, klik **Materiaal/tracker toevoegen** en **USB-Heltec zoeken**.
+  De eerste keer vraagt de browser expliciet toestemming om de COM-poort
+  te gebruiken. Later kan een eerder toegestane Heltec automatisch worden
+  herkend wanneer deze aangesloten wordt. Een willekeurige USB/COM-poort
+  wordt nooit zomaar als Heltec aangemerkt.
+- De medewerker **voert zelf de DevEUI in** (16 hexadecimale tekens),
+  kiest het materiaaltype en het project, en slaat op.
+- Bij **Bekijk ontvangen DevEUI's** verschijnen via TTN gevonden
+  apparaten die nog niet aan een materiaal gekoppeld zijn. Zo kun je
+  registreren zonder USB.
+- Een USB-detectie registreert de Heltec niet automatisch in TTN:
+  de OTAA-keys moeten nog steeds overeenkomen met de actieve The Things
+  Stack-omgeving. Bij een overstap van Sandbox naar Cloud blijft het
+  project-/materiaalbeheer provider-onafhankelijk.
+- De website heeft Web Serial nodig (Chrome/Edge, HTTPS of localhost).
+  Zonder toestemming kan een browser geen willekeurige USB-apparaten
+  automatisch uitlezen; handmatig DevEUI invoeren werkt altijd.
 
 ## Code lokaal testen
 
@@ -126,6 +206,7 @@ daadwerkelijk ontvangen uplink; controleer TTN Live data.
 **Node dashboard (terminal 2):**
 
     cd dashboard-demo
+    node --version      # minimaal Node.js 22
     npm.cmd ci
     npm.cmd start
 
@@ -163,8 +244,9 @@ opnieuw geprobeerd.
 
     py -m unittest discover -s Hardware/tests -p "test_*.py" -v
 
-GitHub Actions controleert de Python-pipeline en syntax van
-dashboard-demo/server.js, app.js en live-data.js.
+GitHub Actions controleert de Python-pipeline, de gedeelde SQLite-
+integratie met Node 22 en syntax van de webserver, het dashboard,
+de USB-discovery en de migratiecode.
 De firmware moet nog echt worden gecompileerd en getest op de Heltec.
 PR #46 is daarom bewust een **draft**. Niet naar main mergen zonder
 hardwaretest van bewegen -> TTN -> SQLite -> live marker.
