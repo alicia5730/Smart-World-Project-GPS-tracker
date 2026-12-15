@@ -206,13 +206,25 @@ def sync_dashboard(conn, dashboard_path, *, reset_demo=False, backup_dir=None, p
                     raise ValueError("Dubbele DevEUI in dashboardwerkmap: " + eui)
                 lookup[eui] = row_idx
         euis = [r[0] for r in conn.execute("SELECT DISTINCT dev_eui FROM events ORDER BY dev_eui")]
-        for eui in euis:
+        # Nieuwe beheerschermen delen dezelfde SQLite met de TTN-uplinks.
+        # Metadata komt uit 'trackers', nooit meer uit een tweede rm-trackers.db.
+        admin_tables = {r[0] for r in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'")}
+        admin_trackers = {}
+        if "trackers" in admin_tables:
+            admin_trackers = {
+                row[1].upper(): row
+                for row in conn.execute(
+                    "SELECT id,dev_eui,materiaal,type,project FROM trackers")}
+        for eui in sorted(set(euis) | set(admin_trackers)):
+
             events = conn.execute("""SELECT received_at,gps_valid,latitude,longitude,
                             event_type,battery_v FROM events
                             WHERE dev_eui=? ORDER BY received_at DESC,id DESC""", (eui,)).fetchall()
-            if not events:
+            admin = admin_trackers.get(eui)
+            if not events and admin is None:
                 continue
-            latest = events[0]
+            latest = events[0] if events else None
             location = next((e for e in events if e[1] and e[2] is not None and e[3] is not None), None)
             battery = next((e[5] for e in events if e[5] is not None), None)
             history = [
@@ -231,9 +243,15 @@ def sync_dashboard(conn, dashboard_path, *, reset_demo=False, backup_dir=None, p
                 }
             else:
                 values = {}
+            if admin:
+                values.update({"id": admin[0], "devEui": eui,
+                               "materiaal": admin[2], "type": admin[3],
+                               "project": admin[4] or ""})
             values.update({
-                "locatieNaam": "Beweging gedetecteerd (TTN)" if latest[4] == "beweging" else "GPS via TTN",
-                "laatstBijgewerkt": latest[0],
+                "locatieNaam": ("Beweging gedetecteerd (TTN)" if latest and
+                                latest[4] == "beweging" else
+                                "GPS via TTN" if latest else "Nog geen TTN-melding"),
+                "laatstBijgewerkt": latest[0] if latest else None,
                 "batterijPct": None,  # ADC-spanning is GEEN betrouwbaar percentage
                 "batterijSpanning": battery,
             })
@@ -250,6 +268,21 @@ def sync_dashboard(conn, dashboard_path, *, reset_demo=False, backup_dir=None, p
                 if cell.value != value:
                     cell.value = value
                     changed = True
+        # Projecten die in het admin-dashboard zijn ingevoerd, komen ook in Excel.
+        if "projects" in admin_tables:
+            pws = wb["Projecten"]
+            project_rows = conn.execute(
+                "SELECT project,plaats,lat,lon,radius_km FROM projects ORDER BY project"
+            ).fetchall()
+            if project_rows:
+                old_rows = list(pws.iter_rows(min_row=2, values_only=True))
+                new_rows = [tuple(row) for row in project_rows]
+                if old_rows != new_rows:
+                    if pws.max_row > 1:
+                        pws.delete_rows(2, pws.max_row - 1)
+                    for project_row in new_rows:
+                        pws.append(project_row)
+                    changed = True
         if changed or not path.exists():
             if not excel_locked:
                 _save_workbook_atomic(wb, path)
@@ -260,7 +293,7 @@ def sync_dashboard(conn, dashboard_path, *, reset_demo=False, backup_dir=None, p
         snapshot_path = path.with_name("live-trackers.json")
         if publish_live and (changed or not snapshot_path.exists()):
             snapshot = []
-            real_euis = set(euis)  # alleen ECHTE TTN-DevEUI's uit SQLite, nooit demo-rijen
+            real_euis = set(euis) | set(admin_trackers)  # echte TTN-uplinks of handmatig geregistreerde materialen
             for row in ws.iter_rows(min_row=2, values_only=True):
                 values = dict(zip(headers, row))
                 if str(values.get("devEui") or "").upper().strip() not in real_euis:
@@ -304,7 +337,7 @@ def sync_dashboard(conn, dashboard_path, *, reset_demo=False, backup_dir=None, p
                     "radiusKm": float(values["radiusKm"]) if type(values.get("radiusKm")) in (int, float) else 3.0,
                 })
             publish_snapshot(snapshot_path, {"version": 1, "projects": projects, "trackers": snapshot})
-        return len(euis), changed
+        return len(set(euis) | set(admin_trackers)), changed
     finally:
         wb.close()
 
