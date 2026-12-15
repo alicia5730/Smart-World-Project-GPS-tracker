@@ -153,6 +153,9 @@ juiste database, anders wordt niemand geregistreerd.
 
 - Flash de nieuwe RM_GPS_TTN.ino. Die antwoordt via USB-Serial op
   RM_IDENTIFY met RM_HELTEC_READY fw=v2 (nooit OTAA-geheimen).
+  De herkenning blijft werken bij ongeldige OTAA-keys of DevEUI AUTO:
+  TTN blijft in dat geval geblokkeerd en de Serial Monitor meldt de fout.
+  Een herkenningsantwoord is dus geen bewijs van een werkende TTN-join.
 - Open het dashboard via http://localhost:8080 in Chrome/Edge.
 - Sluit Arduino Serial Monitor af (de USB COM-poort mag niet in gebruik zijn).
 - Log in, klik **Materiaal/tracker toevoegen** en **USB-Heltec zoeken**.
@@ -248,6 +251,9 @@ opnieuw geprobeerd.
 - Stilstand -> elke 12 uur een gepland rapport, plus een initieel bericht na join.
 - Na verplaatsing -> GPS-follow-up nadat beweging is geëindigd en een nieuwe
   geldige GPS-fix beschikbaar is, met minimaal 3 min tussen aanvragen.
+  Het aanvullende locatiebericht gebruikt voorlopig reden 1 (periodiek),
+  beweging=false; reden 2 blijft uitsluitend voor een nieuw bewegingsalarm.
+  De huidige 18-byte payload heeft nog geen aparte follow-up-redencode.
 - Een onderdak of metaalconstructie kan GNSS blokkeren. Beweging zonder GPS
   geeft wel nieuw contact, niet een actuele nieuwe positie.
 - GPS-adressen via PDOK zijn BENADERINGEN, niet altijd een huisnummer;

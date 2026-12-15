@@ -22,6 +22,9 @@
 #include "keys.h"  // lokale OTAA gegevens; niet in openbare repo zetten
 #include "rm_payload_v2.h"
 
+// Ook bij foutieve TTN-configuratie moet USB-identificatie blijven werken.
+void pollUsbDiscovery();
+
 static const bool USB_TESTMODUS = true; // dit prototype moet aan USB hangen
 static const uint32_t REPORT_12H = 12UL * 60UL * 60UL * 1000UL;
 static const uint32_t GPS_WAIT_MAX = 180000UL;
@@ -235,15 +238,18 @@ void requestImmediateSend(uint8_t reason) {
 void setup() {
   Serial.begin(115200);
   delay(1200);
+  // USB-identiteit betekent dat RM-firmware draait, niet dat OTAA al werkt.
+  // Geef de identiteit vóór de sleutel-/DevEUI-check door aan Web Serial.
+  Serial.println("RM_HELTEC_READY fw=v2");
   if(!readKey(TTN_DEV_EUI,devEui,8) ||
      !readKey(TTN_JOIN_EUI,appEui,8) ||
      !readKey(TTN_APP_KEY,appKey,16)) {
     Serial.println("FOUT: vul lokale TTN sleutels in keys.h in");
-    while(true) delay(1000);
+    while(true) { pollUsbDiscovery(); delay(10); }
   }
 #if LORAWAN_DEVEUI_AUTO
   Serial.println("Kies Tools > LoRaWAN DevEUI > CUSTOM");
-  while(true) delay(1000);
+  while(true) { pollUsbDiscovery(); delay(10); }
 #endif
   Mcu.begin(HELTEC_BOARD,SLOW_CLK_TPYE);
   setenv("TZ","UTC0",1);
@@ -355,7 +361,9 @@ void loop() {
           (lastValidGpsAt>=lastMotionAt) &&
           hasSentAny && uint32_t(now-lastSendAt)>=FOLLOWUP_MIN_GAP;
         if(joined() && (movementPending || followupReady)) {
-          requestImmediateSend(2);
+          // Een GPS-follow-up is geen tweede bewegingsalarm.
+          // Gebruik de bestaande locatie/periodiek-code (reden 1) voor follow-up.
+          requestImmediateSend(movementPending ? 2 : 1);
           if(followupReady && !movementPending)
             Serial.println("Nieuwe GPS-fix na beweging: TTN locatie-follow-up");
         }
