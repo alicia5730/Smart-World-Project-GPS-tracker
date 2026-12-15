@@ -2,12 +2,14 @@ const STATUS_META = {
   ok: { label: 'OK (Binnen geofence)', color: '#16a34a', priority: 4 },
   moved: { label: 'Afwijkende locatie', color: '#dc2626', priority: 1 },
   low_battery: { label: 'Batterij bijna leeg', color: '#d97706', priority: 2 },
-  offline: { label: 'Lang geen signaal', color: '#6b7280', priority: 3 }
+  offline: { label: 'Lang geen signaal', color: '#6b7280', priority: 3 },
+  unknown: { label: 'Onbekend', color: '#64748b', priority: 5 }
 };
 
 const PAGE_SIZE = 50;
 let PROJECTS = {};
 let trackers = [];
+let trackerAlerts = [];
 let selectedId = null;
 
 function haversineKm(lat1, lon1, lat2, lon2) {
@@ -30,18 +32,21 @@ function evaluateTrackerStatus(tracker, referenceNowMs = Date.now()) {
     Number.isFinite(Number(tracker.lon));
 
   tracker.hasGps = hasGps;
+  tracker.health = 'unknown';
   if (!hasGps) {
     tracker.locatieNaam = 'Locatie onbekend';
     tracker.afstandKm = null;
   }
 
   if (!tracker.laatstBijgewerkt) {
-    tracker.status = 'offline';
+    tracker.status = 'unknown';
     tracker.melding = 'Nog geen TTN-contact ontvangen (Locatie onbekend).';
     return tracker;
   }
 
-  const hoursOffline = (referenceNowMs - new Date(tracker.laatstBijgewerkt).getTime()) / 3600000;
+  const lastContactMs = Date.parse(tracker.laatstBijgewerkt);
+  const hoursOffline = (referenceNowMs - lastContactMs) / 3600000;
+  tracker.health = !Number.isFinite(hoursOffline) ? 'unknown' : hoursOffline > 30 ? 'inactive' : 'active';
 
   if (proj && hasGps) {
     const distKm = haversineKm(proj.lat, proj.lon, Number(tracker.lat), Number(tracker.lon));
@@ -53,7 +58,7 @@ function evaluateTrackerStatus(tracker, referenceNowMs = Date.now()) {
     }
   }
 
-  if (hoursOffline > 24) {
+  if (!Number.isFinite(hoursOffline) || hoursOffline > 30) {
     tracker.status = 'offline';
     tracker.melding = `Al ${Math.round(hoursOffline)} uur geen signaal ontvangen. Controleer dekking of of materiaal in berm/sloot ligt.`;
     return tracker;
@@ -75,6 +80,45 @@ function evaluateTrackerStatus(tracker, referenceNowMs = Date.now()) {
   }
   return tracker;
 }
+
+function escapeMonitoringHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (c) =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+}
+
+function renderMonitoring() {
+  const count = { active: 0, inactive: 0, unknown: 0 };
+  for (const t of trackers) count[t.health || 'unknown']++;
+  for (const key of Object.keys(count)) {
+    const el = document.getElementById('health-' + key);
+    if (el) el.textContent = count[key].toLocaleString('nl-NL');
+  }
+  const panel = document.getElementById('monitor-alerts');
+  if (!panel) return;
+  const pending = trackerAlerts.filter((a) => !a.acknowledgedAt);
+  panel.innerHTML = pending.length
+    ? pending.slice(0, 30).map((a) => `<div class="monitor-alert">
+        <div><strong>${escapeMonitoringHtml(a.materiaal)}</strong> — ${escapeMonitoringHtml(a.message)}
+        <small>${formatDateTime(a.createdAt)}</small></div>
+        <button class="btn btn-ghost btn-sm" data-alert-ack="${a.id}" type="button">Afhandelen</button>
+      </div>`).join('')
+    : '<p>Geen openstaande meldingen.</p>';
+}
+document.addEventListener('click', async (event) => {
+  const btn = event.target.closest('[data-alert-ack]');
+  if (!btn) return;
+  btn.disabled = true;
+  try {
+    const response = await fetch('/api/alerts/' + encodeURIComponent(btn.dataset.alertAck) + '/ack', {
+      method: 'POST'
+    });
+    if (!response.ok) throw new Error('Afhandelen niet toegestaan of mislukt');
+    await loadFromDatabase();
+  } catch (error) {
+    alert(error.message);
+    btn.disabled = false;
+  }
+});
 
 function estimateBatteryDays(pct) {
   return Math.max(1, Math.round((pct / 100) * 365));
@@ -448,6 +492,7 @@ function renderDetail() {
 
   const meta = STATUS_META[item.status] || STATUS_META.ok;
   const hasBat = item.batterijPct != null;
+  const healthLabels = { active: 'Actief', inactive: 'Inactief', unknown: 'Onbekend' };
   const estDays = hasBat ? estimateBatteryDays(item.batterijPct) : null;
   const historyHtml = (item.history || [])
     .slice()
@@ -489,6 +534,7 @@ function renderDetail() {
     </div>
 
     <div class="detail-grid">
+      <div class="detail-item"><div class="detail-item-label">Tracker health</div><div class="detail-item-value">${healthLabels[item.health] || 'Onbekend'}</div></div>
       <div class="detail-item">
         <div class="detail-item-label">Materiaal-ID / DevEUI</div>
         <div class="detail-item-value">${item.id}<br/><small style="color:#64748b;">${item.devEui || '-'}</small></div>
@@ -620,6 +666,7 @@ function renderAll() {
   renderHistoryOnMap();
   renderTablePage(currentFiltered);
   renderDetail();
+  renderMonitoring();
 }
 
 // Excel-vriendelijke CSV export
@@ -779,7 +826,8 @@ function parseHistory(rawJson, row) {
   ];
 }
 
-async function applyDataset(loadedProjects, loadedTrackers) {
+async function applyDataset(loadedProjects, loadedTrackers, loadedAlerts = []) {
+  trackerAlerts = loadedAlerts;
   PROJECTS = loadedProjects || {};
   const nowMs = Date.now();
   trackers = (loadedTrackers || []).map((t) => evaluateTrackerStatus({ ...t }, nowMs));
@@ -877,7 +925,7 @@ async function loadFromDatabase() {
     const response = await fetch('/api/data');
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
     const data = await response.json();
-    await applyDataset(data.projects, data.trackers);
+    await applyDataset(data.projects, data.trackers, data.alerts || []);
   } catch (err) {
     showDataBanner(`Kon SQLite-database niet laden: ${err.message}`, true);
   }
@@ -1682,3 +1730,10 @@ document.getElementById('admin-add-user-form').addEventListener('submit', async 
     showAdminError(`Verbindingsfout: ${err.message}`);
   }
 });
+
+// Periodieke statuscontrole zonder continu GPS-verkeer te vereisen.
+setInterval(() => {
+  if (typeof appShell !== 'undefined' && !appShell.classList.contains('hidden')) {
+    loadFromDatabase();
+  }
+}, 60000);
