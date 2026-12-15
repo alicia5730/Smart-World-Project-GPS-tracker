@@ -394,6 +394,14 @@ const server = http.createServer(async (req, res) => {
     return sendJson(res, 200, db.getAllData());
   }
 
+  if (/^\\/api\\/alerts\\/\\d+\\/ack$/.test(urlPath) && req.method === 'POST') {
+    const session = parseSessionFromReq(req);
+    if (!session) return sendJson(res, 401, { error: 'Inloggen vereist.' });
+    if (session.role === 'viewer') return sendJson(res, 403, { error: 'Geen schrijfrechten.' });
+    const ok = db.acknowledgeTrackerAlert(urlPath.split('/')[3]);
+    return sendJson(res, ok ? 200 : 404, { ok });
+  }
+
   if (urlPath === '/api/import' && req.method === 'POST') {
     const session = parseSessionFromReq(req);
     if (!session) return sendJson(res, 401, { error: 'Inloggen vereist.' });
@@ -509,13 +517,17 @@ const server = http.createServer(async (req, res) => {
       const frmPayload = body?.uplink_message?.frm_payload;
       if (frmPayload && (lat == null || lon == null)) {
         const buf = Buffer.from(frmPayload, 'base64');
-        if (buf.length >= 9) {
-          const rawLat = buf.readInt32BE(0) / 1e6;
-          const rawLon = buf.readInt32BE(4) / 1e6;
-          if (!(rawLat === 0 && rawLon === 0)) {
-            lat = rawLat;
-            lon = rawLon;
-          }
+        // Firmware RM-GPS-v1: version(1), flags(1), lat(4), lon(4), UTC(4).
+        if (buf.length === 14 && buf[0] === 1 && (buf[1] & 1)) {
+          lat = buf.readInt32BE(2) / 1e6;
+          lon = buf.readInt32BE(6) / 1e6;
+          // Dit protocol bevat GEEN batterijpercentage. Niet uit UTC uitlezen.
+        } else if (buf.length === 14) {
+          return sendJson(res, 400, { ok: false, error: 'Ongeldige GPS-v1 payload.' });
+        } else if (buf.length >= 9 && buf.length < 14) {
+          // Legacy payload: latitude(4), longitude(4), battery(1).
+          lat = buf.readInt32BE(0) / 1e6;
+          lon = buf.readInt32BE(4) / 1e6;
           batterijPct = buf.readUInt8(8);
         }
       }
