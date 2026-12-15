@@ -13,6 +13,10 @@ const sandbox = {
   PROJECTS: { Zeewolde: { lat: 52.33, lon: 5.52, radiusKm: 3 } },
   haversineKm: () => 0,
   coords: () => true,
+  ttnConnection: (lastContact, nowMs) => !lastContact ? 'unknown' :
+    nowMs - Date.parse(lastContact) > 30 * 3600000 ? 'inactive' : 'active',
+  GEOFENCE_MARGIN_KM: 0.01,
+  HEALTH_TEXT: {active:'Actief',inactive:'Inactief',unknown:'Onbekend'},
   evaluateTrackerStatus: null,
   Date,
   Number
@@ -21,7 +25,8 @@ runInNewContext(script, sandbox);
 const now = Date.parse('2026-12-15T20:00:00Z');
 const make = (voltage, lastSeen='2026-12-15T19:50:00Z') => ({
   lat: 52.33, lon: 5.52, project: 'Zeewolde',
-  laatstBijgewerkt: lastSeen, batterijSpanning: voltage,
+  laatstBijgewerkt: lastSeen, lastTtnContact: lastSeen,
+  batterijSpanning: voltage,
   batterijPct: null, batterijStatus: batteryStatus(voltage)
 });
 
@@ -41,6 +46,30 @@ test('unknown battery is not displayed as 100 percent', () => {
 test('missing contact has higher priority than battery warning', () => {
   const r=sandbox.evaluateTrackerStatus(make(3.14,'2026-12-14T08:00:00Z'),now);
   assert.equal(r.status,'offline');
+  assert.equal(r.ttnHealth,'inactive');
+});
+test('TTN health cannot be faked by imported tracker timestamps',()=>{
+  const t=make(3.99);
+  t.lastTtnContact=null; // Excel-imported timestamp is not TTN receipt
+  const r=sandbox.evaluateTrackerStatus(t,now);
+  assert.equal(r.ttnHealth,'unknown');
+  assert.equal(r.status,'offline');
+});
+test('geofence alarm overrides disconnected state and includes both messages',()=>{
+  sandbox.haversineKm=()=>4; // radius 3 km => outside by 1000m
+  const r=sandbox.evaluateTrackerStatus(make(3.99,'2026-12-14T08:00:00Z'),now);
+  assert.equal(r.status,'moved');
+  assert.equal(r.geofenceAlert,true);
+  assert.match(r.melding,/ALARM.*projectzone/);
+  assert.match(r.melding,/Inactief/);
+  sandbox.haversineKm=()=>0;
+});
+test('10m geofence boundary margin suppresses near-edge GPS jitter',()=>{
+  sandbox.haversineKm=()=>3.005; // only 5m beyond the configured zone
+  const r=sandbox.evaluateTrackerStatus(make(3.99),now);
+  assert.equal(r.geofenceAlert,false);
+  assert.equal(r.status,'ok');
+  sandbox.haversineKm=()=>0;
 });
 
 const fw=readFileSync(new URL('../../Hardware/sketch_nov10a/RM_GPS_TTN_Display/RM_GPS_TTN_Display.ino',import.meta.url),'utf8');
