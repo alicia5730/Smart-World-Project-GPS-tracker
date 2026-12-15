@@ -32,7 +32,7 @@ test('Dashboard draait, SQLite wordt niet openbaar en oude webhook is uit', asyn
     const unauthorized = await fetch(base + '/api/trackers');
     assert.equal(unauthorized.status, 401);
     const secret = await fetch(base + '/data/rm-trackers.db');
-    assert.equal(secret.status, 401); // /data beschermt authentificatie
+    assert.equal(secret.status, 404); // Niet beschikbaar: database staat buiten statische whitelist
     const blocked = await fetch(base + '/api/lorawan/uplink', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ devEui: '70B3D57ED0000001', lat: 1, lon: 1 })
