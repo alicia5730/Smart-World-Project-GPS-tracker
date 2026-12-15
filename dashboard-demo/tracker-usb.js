@@ -33,6 +33,8 @@
   let active = false;
   let lastUnknownDigest = null;
   let lastReportedPort = null;
+  let chooserActive = false;
+  const seenPortErrors = new WeakSet();
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   const setStatus = msg => { status.textContent = msg; };
   function notify(msg) {
@@ -40,11 +42,11 @@
     banner.classList.remove('hidden');
   }
 
-  async function identify(port) {
-    if (running) return false;
+  async function identify(port, quiet = false) {
+    if (running || !port) return false;
     running = true;
     scanButton.disabled = true;
-    setStatus('USB-poort wordt gecontroleerd op RM Heltec-firmware...');
+    if (!quiet) setStatus('USB-poort wordt gecontroleerd op RM Heltec-firmware...');
     let reader = null;
     let timer = null;
     try {
@@ -76,11 +78,21 @@
         }
         if (text.length > 8000) text = text.slice(-2000);
       }
-      setStatus('Geen RM Heltec-herkenningsantwoord. Controleer of de nieuwste RM_GPS_TTN.ino is geüpload.');
+      if (!quiet) setStatus('De COM-poort opent, maar het apparaat antwoordt niet op RM_IDENTIFY. Controleer of de nieuwe RM_GPS_TTN.ino op de Heltec staat.');
       return false;
     } catch (error) {
-      setStatus('USB-detectie niet gelukt: ' + error.message +
-        '. Sluit de Arduino Serial Monitor en controleer de browsertoestemming.');
+      const text = String(error && error.message || error);
+      const busy = /failed to open|already open|access is denied|permission denied|in use|busy/i.test(text);
+      const readable = busy
+        ? 'Kan de COM-poort niet openen. Sluit Arduino Serial Monitor/Plotter, andere seriële tools en eventuele andere dashboardtabbladen. Trek USB los, sluit opnieuw aan en kies opnieuw USB-Heltec zoeken.'
+        : 'USB-herkenning mislukt: ' + text + '. Controleer COM-poort, USB-kabel, Windows-driver en browsertoestemming.';
+      // Automatische achtergrondcontrole van eerder toegestane COM-poorten:
+      // laat een bezette poort geen valse "tracker kapot"-melding veroorzaken.
+      if (!quiet) setStatus(readable);
+      else if (!seenPortErrors.has(port)) {
+        console.info('RM USB: automatische COM-controle overgeslagen: ' + readable);
+        seenPortErrors.add(port);
+      }
       return false;
     } finally {
       clearTimeout(timer);
@@ -100,21 +112,25 @@
       return;
     }
     try {
+      chooserActive = true;
       const port = await navigator.serial.requestPort();
-      await identify(port);
+      chooserActive = false;
+      await identify(port, false);
     } catch (error) {
       if (error.name !== 'NotFoundError') {
         setStatus('Geen toegang tot USB: ' + error.message);
       }
+    } finally {
+      chooserActive = false;
     }
   });
 
   async function checkAuthorizedPorts() {
-    if (!active || !('serial' in navigator) || !window.isSecureContext || running) return;
+    if (!active || !('serial' in navigator) || !window.isSecureContext || running || chooserActive) return;
     try {
       const ports = await navigator.serial.getPorts();
       const p = ports.find(x => x !== lastReportedPort);
-      if (p) await identify(p);
+      if (p) await identify(p, true);
     } catch (_) {
       // De medewerker kan altijd zelf klikken op 'USB-Heltec zoeken'.
     }
@@ -160,10 +176,14 @@
 
   if ('serial' in navigator && window.isSecureContext) {
     navigator.serial.addEventListener('connect', event => {
-      if (active) identify(event.port).catch(() => {});
+      // Modern Web Serial: het SerialPort-object staat in event.target.
+      // Het oudere event.port-veld is niet overal aanwezig.
+      const port = event.target;
+      if (active && !chooserActive && port && typeof port.open === 'function')
+        identify(port, true).catch(() => {});
     });
     navigator.serial.addEventListener('disconnect', event => {
-      if (event.port === lastReportedPort) {
+      if (event.target === lastReportedPort) {
         lastReportedPort = null;
         setStatus('Heltec losgekoppeld. De opgeslagen projectkoppeling blijft bestaan.');
       }
