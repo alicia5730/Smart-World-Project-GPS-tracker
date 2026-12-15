@@ -77,10 +77,23 @@ class TFTContractTests(unittest.TestCase):
         self.assertIn("TFT_POST_JOIN_DELAY_MS = 15000UL", self.src)
         self.assertIn("void startTftOnce()", self.src)
         self.assertIn("tftJoinedAt = joinedNow ? millis() : 0;", self.src)
-        self.assertIn("deviceState==DEVICE_STATE_SLEEP && hasSentAny", self.src)
-        self.assertIn("if(!GPS_DIAG_TFT_OFF && tftInitialized &&", self.src)
-        self.assertIn("uint32_t(millis()-lastSendAt)>=RADIO_BUSY_GAP", self.src)
+        self.assertIn("screenRequested && radioSafe && screenInitAllowed", self.src)
+        self.assertIn("screenVisible && radioSafe", self.src)
+        self.assertIn("uint32_t(millis() - lastSendAt) >= RADIO_BUSY_GAP", self.src)
         self.assertIn("TFT PAS NA JOIN geinitialiseerd", self.src)
+
+    def test_screen_dark_by_default_and_ttn_downlink(self):
+        for contract in (
+            "SCREEN_BACKLIGHT_PIN = 21", "SCREEN_ON_MS = 30000UL",
+            "SCREEN_DOWNLINK_PORT = 3", 'message->Buffer[0] != 0xD1',
+            "message->Buffer[1] > 1", "pendingScreenCommand",
+            "screenBacklight(false)", "pollDisplayButton();",
+            "screenRequested && radioSafe && screenInitAllowed",
+        ):
+            self.assertIn(contract, self.src)
+        for page in ("RM TRACKER / 1-4", "GPS / LOCATIE 2-4",
+                     "TTN / ONLINE 3-4", "BAT / SENSOR 4-4"):
+            self.assertIn(page, self.src)
 
     def test_dec14_gps_uart_order_and_tft_ab_switch(self):
         self.assertIn("static const bool GPS_DIAG_TFT_OFF = false;", self.src)
