@@ -47,3 +47,12 @@ jobs:
           PID=$!
           trap 'kill $PID 2>/dev/null || true' EXIT
           node scripts/e2e-local.mjs http://127.0.0.1:8799 || { cat /tmp/worker.log; exit 1; }
+      - name: Apply migration schema to second isolated D1
+        run: cd cloudflare && npx wrangler d1 migrations apply DB --local --config wrangler.migration.e2e.toml
+      - name: Original SQLite and Authenticator migration E2E
+        run: |
+          cd cloudflare
+          npx wrangler dev --config wrangler.migration.e2e.toml --port 8800 --ip 127.0.0.1 > /tmp/worker-migration.log 2>&1 &
+          PID=$!
+          trap 'kill $PID 2>/dev/null || true' EXIT
+          node scripts/e2e-legacy-import.mjs http://127.0.0.1:8800 || { cat /tmp/worker-migration.log; exit 1; }

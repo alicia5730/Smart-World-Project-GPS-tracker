@@ -19,7 +19,8 @@ if(!remote||!filename||!token){
   process.exit(2);
 }
 const origin = new URL(remote);
-if(origin.protocol!=='https:' || !origin.hostname.endsWith('.workers.dev')){
+const localTest = process.env.RM_ALLOW_LOCAL_TEST === '1' && origin.protocol === 'http:' && ['127.0.0.1', 'localhost'].includes(origin.hostname);
+if (!localTest && (origin.protocol!=='https:' || !origin.hostname.endsWith('.workers.dev'))){
   console.error('Alleen HTTPS workers.dev is toegestaan voor export van TOTP-sleutels.'); process.exit(2);
 }
 const absolute=resolve(filename);
