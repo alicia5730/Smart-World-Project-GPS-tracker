@@ -41,11 +41,21 @@ class TFTContractTests(unittest.TestCase):
         self.assertIn("if(joined() && (movementPending || followupReady))", self.src)
         self.assertIn("static const uint32_t MOTION_REARM_IDLE = 30000UL;", self.src)
 
+    def test_tft_only_after_join_and_rx_safety(self):
+        self.assertIn("static const bool TFT_START_AFTER_JOIN = true;", self.src)
+        self.assertIn("TFT_POST_JOIN_DELAY_MS = 15000UL", self.src)
+        self.assertIn("void startTftOnce()", self.src)
+        self.assertIn("tftJoinedAt = joinedNow ? millis() : 0;", self.src)
+        self.assertIn("deviceState==DEVICE_STATE_SLEEP && hasSentAny", self.src)
+        self.assertIn("if(!GPS_DIAG_TFT_OFF && tftInitialized &&", self.src)
+        self.assertIn("uint32_t(millis()-lastSendAt)>=RADIO_BUSY_GAP", self.src)
+        self.assertIn("TFT PAS NA JOIN geinitialiseerd", self.src)
+
     def test_dec14_gps_uart_order_and_tft_ab_switch(self):
         self.assertIn("static const bool GPS_DIAG_TFT_OFF = false;", self.src)
         self.assertLess(self.src.index("Serial1.begin(115200,SERIAL_8N1,GPS_RX,GPS_TX);"),
                         self.src.index("display.st7735_init();"))
-        self.assertIn("if(!GPS_DIAG_TFT_OFF) {\n    pollDisplayButton();\n    drawOverview();", self.src)
+        self.assertIn("if(!GPS_DIAG_TFT_OFF && tftInitialized &&", self.src)
         self.assertIn("digitalWrite(GPS_POWER,HIGH);", self.src)
         self.assertNotIn("digitalWrite(GPS_POWER,LOW);", self.src)
         self.assertIn("CHECKSUM_OK=%lu CHECKSUM_FOUT=%lu", self.src)

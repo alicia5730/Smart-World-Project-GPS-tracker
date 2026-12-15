@@ -27,3 +27,28 @@ stoort is vooralsnog een hypothese.
    krijgt, onderzoek voeding/RF-interferentie/schermredraw verder.
 
 Dit is een gecontroleerde diagnose, geen bewezen hardwarefix.
+
+## A/B stap 2 (15 december) — TFT pas na LoRaWAN join
+
+Bevestigd op de echte Heltec: met `GPS_DIAG_TFT_OFF=true` wordt
+`TTN_JOIN=JA` en is minstens één radio-verzendaanvraag zichtbaar.
+Met TFT vóór de join was het `TTN_JOIN=NEE`.
+Dit is sterk bewijs voor TFT/spi/timing-interferentie, maar nog geen
+bewijs welke operatie verantwoordelijk is.
+
+De nieuwe standaard is **TFT AAN** (`GPS_DIAG_TFT_OFF=false`) en
+`TFT_START_AFTER_JOIN=true`. Het TFT blijft tijdens OTAA join donker,
+pas minimaal 15 seconden na `TTN JOIN GELUKT` en de eerste radio-aanvraag
+wordt het scherm gestart. Tijdens verzenden / RX-vensters wordt niet
+volledig hertekend. GPS, LIS, payload v2 en TTN-keys veranderen niet.
+
+**Verifieer twee dingen op echte hardware**:
+1. Behaalt het board eerst `TTN JOIN GELUKT` met TFT nog donker?
+2. Na `TFT PAS NA JOIN geinitialiseerd`: ontvangt TTN een nieuwe
+   `Forward uplink data message` (FPort 2), bijvoorbeeld na één nieuwe
+   bewegingsperiode? Stijgt het D1-eventaantal daarna?
+
+Als join wel lukt maar data-overdracht stopt zodra het TFT aangaat,
+dan is dit nog geen productieoplossing: onderzoek SPI-controllerconflict
+`HT_st7735.cpp: SPIClass st7735_spi(HSPI)` versus SX1262 SPI-driver,
+en isoleer de SPI-hosts. Dit is een testbare hypothese, niet bewezen.
