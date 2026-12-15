@@ -29,3 +29,9 @@ class TFTContractTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+    def test_gps_checksum_diagnostics_available(self):
+        """NMEA bytes alone do not prove valid GPS data; checksum counters diagnose UART."""
+        self.assertIn("gps.passedChecksum()", self.src)
+        self.assertIn("gps.failedChecksum()", self.src)
+        self.assertIn("gps.sentencesWithFix()", self.src)

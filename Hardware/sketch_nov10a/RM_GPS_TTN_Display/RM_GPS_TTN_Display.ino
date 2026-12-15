@@ -202,8 +202,10 @@ void pollGps() {
   uint32_t now=millis();
   if(gpsFollowupPending && uint32_t(now-lastFixNoticeAt)>=15000) {
     lastFixNoticeAt=now;
-    Serial.printf("GPS-follow-up: vers=%s, satellieten=%lu, NMEA=%lu\n",
-      fresh ? "JA":"NEE",gps.satellites.value(),(unsigned long)gps.charsProcessed());
+    Serial.printf("GPS-follow-up: vers=%s, satellieten=%lu, NMEA=%lu, checksumOK=%lu, checksumFOUT=%lu, fixZinnen=%lu\n",
+      fresh ? "JA":"NEE",gps.satellites.value(),(unsigned long)gps.charsProcessed(),
+      (unsigned long)gps.passedChecksum(),(unsigned long)gps.failedChecksum(),
+      (unsigned long)gps.sentencesWithFix());
   }
 }
 bool gpsFresh() {
