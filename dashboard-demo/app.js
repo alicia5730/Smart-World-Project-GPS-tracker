@@ -120,6 +120,27 @@ document.addEventListener('click', async (event) => {
   }
 });
 
+// Geen extra poll of trackingbericht bij klikken; uitsluitend een downlinkverzoek.
+document.addEventListener('click', async (event) => {
+  const button = event.target.closest('[data-screen-command]');
+  if (!button) return;
+  const enabled = button.dataset.screenCommand === 'on';
+  const feedback = document.getElementById('screen-command-feedback');
+  button.disabled = true;
+  if (feedback) feedback.textContent = 'Commando naar TTN sturen...';
+  try {
+    const response = await fetch('/api/trackers/' + encodeURIComponent(button.dataset.trackerId) + '/screen', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled })
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error || 'TTN-verzoek mislukt');
+    if (feedback) feedback.textContent = 'TTN-wachtrij bijgewerkt. Dit is geen bevestiging van het apparaat; de volgende uplink is nodig.';
+  } catch (error) {
+    if (feedback) feedback.textContent = 'Niet ingepland: ' + error.message;
+  } finally { button.disabled = false; }
+});
+
 function estimateBatteryDays(pct) {
   return Math.max(1, Math.round((pct / 100) * 365));
 }
@@ -561,6 +582,17 @@ function renderDetail() {
         <div class="detail-item-label">Spanning</div>
         <div class="detail-item-value">${item.batterijSpanning != null ? `${Number(item.batterijSpanning).toFixed(2)} V` : '-'}</div>
       </div>
+    </div>
+
+    <div class="history-section">
+      <div class="history-title">Heltec scherm &amp; batterijbesparing</div>
+      <p class="card-subtitle">Standaard donker. Toon tijdelijk GPS- en TTN-details gedurende maximaal 30 seconden. Een TTN Class A-commando wordt pas na de volgende uplink ontvangen.</p>
+      <div class="screen-actions">
+        <button class="btn btn-secondary btn-sm" type="button" data-screen-command="on" data-tracker-id="${escapeMonitoringHtml(item.id)}" ${item.ttnDeviceId ? '' : 'disabled'}>Toon op Heltec (30 sec)</button>
+        <button class="btn btn-ghost btn-sm" type="button" data-screen-command="off" data-tracker-id="${escapeMonitoringHtml(item.id)}" ${item.ttnDeviceId ? '' : 'disabled'}>Scherm uit</button>
+      </div>
+      <small>${item.ttnDeviceId ? 'TTN-apparaat: ' + escapeMonitoringHtml(item.ttnDeviceId) : 'TTN device ID onbekend: wacht op een uplink.'}</small>
+      <p id="screen-command-feedback" role="status" aria-live="polite"></p>
     </div>
 
     <div class="history-section">
