@@ -10,7 +10,7 @@ run_worker_first = true
 
 [vars]
 # Non-secret. Set to YOUR TTN application ID before deploying.
-TTN_APPLICATION_ID = "rm-tracker-001"
+TTN_APPLICATION_ID = "rm-gps"
 
 # Run `npx wrangler d1 create rm-gps-cloud --binding DB --update-config`.
 # Wrangler adds the real [[d1_databases]] binding with your database UUID.
