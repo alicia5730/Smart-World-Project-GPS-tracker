@@ -1,6 +1,7 @@
 const path = require('path');
 const fs = require('fs');
 const { DatabaseSync } = require('node:sqlite');
+const monitoring = require('./monitoring');
 
 const DB_DIR = path.join(__dirname, 'data');
 const DB_PATH = path.join(DB_DIR, 'rm-trackers.db');
@@ -83,6 +84,33 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_assign_tracker ON project_assignments(tracker_id, assigned_at);
   CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_logs(timestamp DESC);
 `);
+
+// Persistente meldingen: alleen een nieuwe GPS-fix kan verplaatsing bevestigen.
+db.exec(`
+  CREATE TABLE IF NOT EXISTS tracker_alerts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    tracker_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    message TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    acknowledged_at TEXT,
+    FOREIGN KEY (tracker_id) REFERENCES trackers(id) ON DELETE CASCADE
+  );
+  CREATE INDEX IF NOT EXISTS idx_tracker_alerts_time ON tracker_alerts(created_at DESC);
+`);
+
+function listTrackerAlerts(limit = 100) {
+  return db.prepare(`SELECT a.id, a.tracker_id AS trackerId, t.materiaal,
+    a.kind, a.message, a.created_at AS createdAt, a.acknowledged_at AS acknowledgedAt
+    FROM tracker_alerts a JOIN trackers t ON t.id = a.tracker_id
+    ORDER BY a.created_at DESC LIMIT ?`).all(Math.max(1, Math.min(500, Number(limit) || 100)));
+}
+
+function acknowledgeTrackerAlert(id) {
+  const result = db.prepare('UPDATE tracker_alerts SET acknowledged_at = ? WHERE id = ? AND acknowledged_at IS NULL')
+    .run(new Date().toISOString(), Number(id));
+  return result.changes > 0;
+}
 
 function ensureSchemaUpToDate() {
   const projCols = db.prepare('PRAGMA table_info(projects)').all().map((c) => c.name);
@@ -195,7 +223,7 @@ function getAllData() {
     assignments: assignStmt.all(t.id)
   }));
 
-  return { projects, trackers };
+  return { projects, trackers, alerts: listTrackerAlerts() };
 }
 
 function createProject({ project, plaats, lat, lon, radiusKm }) {
@@ -463,21 +491,39 @@ function recordUplink({ devEui, lat, lon, batterijPct, batterijSpanning, locatie
   if (!cleanEui) throw new Error('devEui ontbreekt');
 
   const nowIso = new Date().toISOString();
-  const existing = db.prepare('SELECT id, materiaal, type, project FROM trackers WHERE UPPER(dev_eui) = ?').get(cleanEui);
+  const existing = db.prepare('SELECT id, materiaal, type, project, lat, lon, batterij_pct FROM trackers WHERE UPPER(dev_eui) = ?').get(cleanEui);
   if (!existing) {
     throw new Error(`Onbekende DevEUI ${cleanEui}. Registreer dit materiaal eerst in het dashboard.`);
   }
 
-  const hasValidGps =
-    lat != null &&
-    lon != null &&
-    Number.isFinite(Number(lat)) &&
-    Number.isFinite(Number(lon)) &&
-    !(Number(lat) === 0 && Number(lon) === 0);
+  const hasValidGps = monitoring.validCoordinates(lat, lon);
 
   const plaats = hasValidGps ? locatieNaam || `${Number(lat).toFixed(5)}, ${Number(lon).toFixed(5)}` : null;
 
   if (hasValidGps) {
+    const project = existing.project
+      ? db.prepare('SELECT lat, lon, radius_km FROM projects WHERE project = ?').get(existing.project)
+      : null;
+    const wasOutside = monitoring.outsideZone(project, existing.lat, existing.lon);
+    const isOutside = monitoring.outsideZone(project, lat, lon);
+    const movementMeters = monitoring.validCoordinates(existing.lat, existing.lon)
+      ? monitoring.distanceMeters(Number(existing.lat), Number(existing.lon), Number(lat), Number(lon))
+      : null;
+    const alerts = [];
+    if (movementMeters != null && movementMeters >= monitoring.DEFAULT_MOVEMENT_METERS) {
+      alerts.push(['movement', `Materiaal ${existing.materiaal} verplaatst over ${Math.round(movementMeters)} meter.`]);
+    }
+    if (isOutside === true && wasOutside !== true) {
+      alerts.push(['zone_exit', `Materiaal ${existing.materiaal} heeft projectzone ${existing.project} verlaten.`]);
+    } else if (isOutside === false && wasOutside === true) {
+      alerts.push(['zone_return', `Materiaal ${existing.materiaal} is terug binnen projectzone ${existing.project}.`]);
+    }
+    if (batterijPct != null && Number(batterijPct) < 20 &&
+        (existing.batterij_pct == null || existing.batterij_pct >= 20)) {
+      alerts.push(['battery_low', `Batterij van ${existing.materiaal} is laag (${batterijPct}%).`]);
+    }
+    const addAlert = db.prepare('INSERT INTO tracker_alerts (tracker_id, kind, message, created_at) VALUES (?, ?, ?, ?)');
+    for (const [kind, message] of alerts) addAlert.run(existing.id, kind, message, nowIso);
     db.prepare(
       `UPDATE trackers
        SET lat = ?, lon = ?, locatie_naam = ?, laatst_bijgewerkt = ?, last_gps_at = ?,
@@ -656,5 +702,7 @@ module.exports = {
   createTracker,
   assignTrackerToProject,
   importBulk,
-  recordUplink
+  recordUplink,
+  listTrackerAlerts,
+  acknowledgeTrackerAlert
 };
