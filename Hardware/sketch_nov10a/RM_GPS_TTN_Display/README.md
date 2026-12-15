@@ -1,0 +1,80 @@
+# RM-GPS Display v3 — Heltec Wireless Tracker V1.1
+
+This is a NEW independent sketch. The original RM_GPS_TTN.ino and RM_Battery_Test.ino are unchanged.
+
+## Arduino IDE
+Open Hardware/sketch_nov10a/RM_GPS_TTN_Display/RM_GPS_TTN_Display.ino.
+Select Heltec Wireless Tracker (V1.1) / ESP32-S3, region EU868,
+LoRaWAN DevEUI CUSTOM, USB CDC On Boot Enabled if available, correct COM port.
+Use Heltec board package libraries LoRaWan_APP.h, HT_TinyGPS++.h, HT_st7735.h.
+The needed rm_payload_v2.h is in this folder.
+
+**No keys.h needed to test display, GPS and battery.** In that case the
+device compiles, displays TTN GEEN KEYS and does not send TTN frames.
+To enable TTN OTAA, copy keys.example.h to a LOCAL keys.h IN THIS SAME FOLDER,
+then fill your own ROTATED TTN DevEUI, JoinEUI and AppKey. NEVER commit keys.h.
+The former TTN AppKey was exposed in public Git history; rotate it first.
+
+## LCD 160x80: 4 live pages
+Automatic page change every 8 seconds, manual PRG/BOOT button GPIO0 press after boot.
+1. Overview: tracker label, GNSS fix, satellites, approximate battery, motion, TTN join, Tx requests.
+2. Coordinates: latitude, longitude, satellites, HDOP, speed, altitude, UTC.
+3. Network: TTN join, LoRa uplink REQUEST count/age/type; real reception UNKNOWN.
+4. Battery and LIS2DW12: millivolts, APPROXIMATE 1S Li-ion %, motion, NMEA count, uptime.
+Serial Monitor 115200 baud also prints a summary every 15 seconds.
+RM_IDENTIFY yields RM_HELTEC_READY fw=v2 (compatible with existing dashboard).
+
+The display and GPS SHARE GPIO3 power on V1.1. GNSS UART1 GPIO33/34.
+LIS2DW12 is I2C SDA4 / SCL5 (address 0x18/0x19).
+Battery uses ADC GPIO1, voltage divider enable GPIO2.
+TRACKER_NAME in the sketch is the physical screen label; the dashboard
+tracker name/project/material is linked separately by DevEUI and not transmitted.
+
+## Existing TTN protocol preserved
+EU868, OTAA, FPort 2, 18-byte RM-GPS-v2 frame unchanged. reason=1 periodic or
+GPS follow-up, 2 motion, 3 startup. No TTN decoder or database migration.
+Motion requested as soon as the network permits, GPS location update after motion
+when new fix and duty-cycle allow; periodic report every 12 hours.
+Radio send is asynchronous and unconfirmed: TX REQUEST is **not**
+proof that any gateway, TTN or the SQLite database received the message.
+
+## Very important: laptop off vs browser closed
+Heltec -> LoRaWAN gateway -> The Things Network -> Python MQTT receiver
+Hardware/data/ttn_naar_excel.py -> Hardware/data/gps_tracking.db
+-> live JSON -> Node dashboard (localhost).
+
+If the browser is closed, no one is logged in, or the Node server is stopped,
+the independent PYTHON receiver can still ingest TTN messages into SQLite
+AS LONG AS IT IS RUNNING and has an internet connection.
+If the laptop or Python receiver is OFF, that local SQLite cannot receive
+new data; TTN is not a permanent guaranteed buffer. For uninterrupted storage
+use an always-on server or Raspberry Pi / cloud MQTT receiver with backups.
+
+Run the receiver on the DB computer:
+  cd Hardware/data
+  py -m pip install -r requirements.txt
+  py -u ttn_naar_excel.py
+The TTN API key is requested locally or read from TTN_API_KEY; never share it.
+
+## Battery power warning / no USB symptom
+You measured around 3.927V with USB connected, but the board does NOT start
+when USB is unplugged. This firmware CANNOT correct a solder/connector/power
+fault. First check BAT+ and BAT- polarization and voltage with USB disconnected,
+using a multimeter without shorting pins; inspect protection circuit/switch
+and solder joints. Stop immediately for heat, swelling or wrong polarity.
+Do NOT rely on battery-only operation until the physical power fault is fixed.
+
+The displayed percentage is an approximate voltage-table estimate for one
+3.7V nominal / 4.2V maximum Li-ion/LiPo cell at rest; charging over USB
+can distort it. It is not a calibrated coulomb counter or charging indicator.
+
+USB_TESTMODUS=true: no deep sleep; TFT and GPS stay active and the LIS2DW12
+is polled. This is for USB test, NOT multi-month battery operation.
+Turning it false does not give motion wake-up; production requires accelerometer
+INT1 wiring and a power budget. Both GPS and LoRa antennas should be attached.
+
+## Validation
+This new display-enabled sketch is code-reviewed and has CI static contract
+tests, but is NOT compiled on your local Heltec board or field-tested on TTN.
+After upload, check Serial Monitor and TTN Live Data. Keep PR #46 draft until
+actual GPS-fix, motion, uplink reception and battery hardware tests are done.
