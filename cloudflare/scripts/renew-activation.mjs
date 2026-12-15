@@ -7,18 +7,27 @@
  */
 import { createHash, randomBytes } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline/promises';
 import { stdin, stdout, stderr, exit } from 'node:process';
 
-const cli = process.env.RM_WRANGLER_CLI || (process.platform === 'win32' ? 'npx.cmd' : 'npx');
+// Run Wrangler's JavaScript entrypoint with Node directly. Never use shell:true:
+// Windows CMD re-parses SQL arguments containing spaces/quotes and turns a
+// single --command value into many CLI parameters (and triggers DEP0190).
+const projectDir = fileURLToPath(new URL('../', import.meta.url));
+const wranglerEntry = fileURLToPath(new URL('../node_modules/wrangler/bin/wrangler.js', import.meta.url));
 
 function d1(command) {
-  const args = ['wrangler', 'd1', 'execute', 'DB', '--remote', '--json', '--command', command];
-  const proc = spawnSync(cli, args, {
-    cwd: process.cwd(),
+  if (!existsSync(wranglerEntry)) {
+    throw new Error('Wrangler ontbreekt in cloudflare/node_modules. Voer eerst npm.cmd install --include=dev uit.');
+  }
+  const args = [wranglerEntry, 'd1', 'execute', 'DB', '--remote', '--json', '--command', command];
+  const proc = spawnSync(process.execPath, args, {
+    cwd: projectDir,
     encoding: 'utf8',
     windowsHide: true,
-    shell: process.platform === 'win32',
+    shell: false,
     timeout: 90000,
     maxBuffer: 2 * 1024 * 1024,
   });
