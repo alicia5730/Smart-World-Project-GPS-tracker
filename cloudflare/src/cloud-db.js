@@ -68,7 +68,7 @@ export async function snapshot(db, withAssignments = false) {
     const gpsAt=s?.last_gps_at ?? t?.last_gps_at ?? null;
     const event= s?.last_event_type || null;
     trackers.push({
-      id:t?.id || `TTN-${devEui}`, devEui,
+      id:t?.id || `TTN-${devEui}`, devEui, deviceId:s?.device_id || null,
       materiaal:t?.materiaal || 'Niet gekoppeld', type:t?.type || 'Onbekend',
       bordcode:t?.bordcode || null, project:t?.project || '', registered: Boolean(t),
       locatieNaam:event === 'beweging' ? 'Beweging gedetecteerd (TTN)' : (event ? 'GPS via TTN' : t?.locatie_naam || 'Nog geen TTN-melding'),
