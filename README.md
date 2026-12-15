@@ -5,7 +5,7 @@
 [![GPS pipeline tests](https://github.com/alicia5730/Smart-World-Project-GPS-tracker/actions/workflows/test-gps-pipeline.yml/badge.svg?branch=fix%2Fgps-motion-ttn-pipeline)](https://github.com/alicia5730/Smart-World-Project-GPS-tracker/actions/workflows/test-gps-pipeline.yml)
 [![Cloudflare dashboard tests](https://github.com/alicia5730/Smart-World-Project-GPS-tracker/actions/workflows/cloudflare-gps-check.yml/badge.svg?branch=fix%2Fgps-motion-ttn-pipeline)](https://github.com/alicia5730/Smart-World-Project-GPS-tracker/actions/workflows/cloudflare-gps-check.yml)
 
-> **Status: werkend prototype / pilot, niet productiegevalideerd.** Echte Heltec-uplinks met GPS en beweging zijn op 15 december 2026 via The Things Network ontvangen en in Cloudflare D1 teruggevonden. De **Cloudflare-tests slagen**; de GPS-pipeline-CI is na recente verwijderingen van oude firmware-/helperbestanden nog **niet groen** (de contracttests verwijzen naar die verwijderde bestanden). Dit is geen garantie voor batterijduur, radiodekking, schermdownlinks of gebruik met duizenden trackers.
+> **Status: werkend prototype / pilot, niet productiegevalideerd.** Echte Heltec-uplinks met GPS en beweging zijn op 15 december 2026 via The Things Network ontvangen en in Cloudflare D1 teruggevonden. De **Cloudflare-tests slagen**; de CI voor de GPS-pipeline is na het verwijderen van oude firmware- en helperbestanden nog **niet groen** (de contracttests verwijzen naar die verwijderde bestanden). Dit is geen garantie voor batterijduur, radiodekking, schermdownlinks of gebruik met duizenden trackers.
 
 Smart World GPS Tracker koppelt fysieke verkeersmaterialen (zoals borden, bakens en hekken) aan GPS-trackers. De trackers registreren hun locatie, detecteren beweging en verzenden compacte LoRaWAN-berichten. Een beveiligd dashboard toont materialen, projecten, kaartlocaties, laatste TTN-contacten, bewegingsmeldingen en indicatieve accuspanning.
 
@@ -33,13 +33,13 @@ Smart World GPS Tracker koppelt fysieke verkeersmaterialen (zoals borden, bakens
 
 ## Doel en reikwijdte
 
-Het project onderzoekt hoe RM Verkeerstechniek materialen zelfstandig kan volgen, zonder dat een medewerker telkens een QR-code hoeft te scannen. De beoogde werkwijze is: registreer een fysieke tracker op basis van zijn unieke **DevEUI**, koppel deze aan een materiaal en project en bekijk de **laatst ontvangen, geldige locatie** in het dashboard.
+Het project onderzoekt hoe RM Verkeerstechniek materialen zelfstandig kan volgen, zonder dat een medewerker telkens een QR-code hoeft te scannen. De beoogde werkwijze is: registreer een fysieke tracker op basis van zijn unieke **DevEUI**, koppel deze aan een materiaal en een project en bekijk de **laatst ontvangen geldige locatie** in het dashboard.
 
 Het systeem heeft twee verschillende uitvoeringsomgevingen:
 
 | Omgeving | Status | Dataopslag | Inkomende berichten | Bediening |
 | --- | --- | --- | --- | --- |
-| **Cloudflare (leidend voor online pilot)** | Actieve implementatie | Cloudflare **D1 / SQLite** `rm-gps-cloud` | TTN **HTTPS-webhook** naar Worker | Beveiligd online dashboard |
+| **Cloudflare (leidend voor de online pilot)** | Actieve implementatie | Cloudflare **D1 / SQLite** `rm-gps-cloud` | TTN **HTTPS-webhook** naar Worker | Beveiligd online dashboard |
 | **Lokale ontwikkel-/compatibiliteitsomgeving** | Apart te starten | `Hardware/data/gps_tracking.db` | TTN **MQTT over TLS** via Python | Node.js-dashboard op localhost; Excel/JSON-export |
 
 **Let op:** de lokale SQLite-database en Cloudflare D1 zijn **twee afzonderlijke databases**. Ze synchroniseren niet automatisch. Verwar een lokaal opgeslagen bericht niet met een bericht dat in de online database is afgeleverd. Excel is **niet** de primaire gegevensbron.
@@ -50,7 +50,7 @@ Het systeem heeft twee verschillende uitvoeringsomgevingen:
 | --- | --- | --- |
 | **GPS-locatie** | Ontvangt coördinaten, satellieten en GPS-tijd; toont de laatste geldige positie | Geen continue live-GPS-stream; afhankelijk van uplinks en dekking |
 | **Bewegingsdetectie** | LIS2DW12 registreert beweging en vraagt een extra uplink aan | Alarm kan wachten op OTAA-join en radioregels |
-| **Periodieke rapportage** | Ongeveer iedere 12 uur een gepland rapport, onafhankelijk van beweging | Niet gegarandeerd exact 08:00/20:00; herstart reset het anker |
+| **Periodieke rapportage** | Ongeveer iedere 12 uur een gepland rapport, onafhankelijk van beweging | Niet gegarandeerd exact om 08.00 en 20.00 uur; bij een herstart begint de 12-uursplanning opnieuw |
 | **GPS-follow-up** | Nieuwe locatiemelding na beweging/stilstand zodra een verse fix beschikbaar is | Onderworpen aan minimuminterval en radiobeschikbaarheid |
 | **Batterij-indicatie** | Ruwe batterijspanning in millivolt/volt bij v2-uplinks | ADC niet gekalibreerd; geen betrouwbaar percentage of levensduur |
 | **Trackerregistratie** | Koppeling tussen materiaal-ID, DevEUI, materiaalsoort, bordcode en project | DevEUI moet overeenkomen met het echte TTN-device |
@@ -60,9 +60,9 @@ Het systeem heeft twee verschillende uitvoeringsomgevingen:
 | **Kaart en historie** | Interactieve kaart, materiaalfilters, laatste locatie en GPS-historie | Online dashboard ververst ongeveer iedere 20 seconden |
 | **Import en export** | Projecten/materialen importeren en Excel-compatibele CSV-export | Handmatige import vervangt geen echte TTN-telemetrie |
 | **Authenticatie** | Telefoonnummer, activatieprocedure en 6-cijferige Authenticator-code | Lokale TOTP-authenticatie; geen externe federatieve SSO-koppeling |
-| **Gebruikersbeheer** | Admin-, medewerker- en kijkrechten; auditlog | Alleen admins beheren gebruikers |
+| **Gebruikersbeheer** | Beheerders-, medewerkers- en kijkrechten; auditlog | Alleen admins beheren gebruikers |
 | **USB-herkenning** | Web Serial controleert via `RM_IDENTIFY` of een aangesloten USB-apparaat RM-firmware draait | Chrome/Edge, lokaal aangesloten apparaat en expliciete toestemming nodig |
-| **Heltec-TFT** | Vier schermpagina's, standaard donker, BOOT/PRG en optionele dashboardknoppen | TTN Class A-downlinks pas na een volgende uplink |
+| **Heltec-TFT** | Vier schermpagina's, standaard donker, BOOT/PRG en optionele dashboardknoppen | LoRaWAN Class A-downlinks komen pas na een volgende uplink binnen |
 
 ## Systeemarchitectuur
 
@@ -145,7 +145,7 @@ De lokale ontvanger draait als **afzonderlijk Python-proces**. Als de computer/P
 | Batterij-spanningsdeler | GPIO **2** | Meten inschakelen |
 | LoRa | SX1262 + geschikte EU868-antenne | Antenne correct aansluiten vóór radiotests |
 
-**Veiligheid:** controleer batterijpolariteit, beveiligingscircuit, spanning en voeding met een multimeter. Sluit geen beschadigde of gezwollen cel aan. Accu-only opstarten, stroomverbruik en beschermde behuizing zijn nog geen bewezen productiefuncties.
+**Veiligheid:** controleer batterijpolariteit, beveiligingscircuit, spanning en voeding met een multimeter. Sluit geen beschadigde of gezwollen cel aan. Opstarten op uitsluitend accuvoeding, stroomverbruik en een beschermende behuizing zijn nog geen bewezen productiefuncties.
 
 Meer details: [firmwarehandleiding](Hardware/sketch_nov10a/RM_GPS_TTN_Display/README.md) en [hardwareonderzoek](Hardware/README_GPS_V2.md).
 
@@ -168,7 +168,7 @@ De huidige firmware gebruikt `USB_TESTMODUS=true`. De bewegingssensor wordt iede
 
 ### TFT-bediening
 
-Het scherm heeft **vier pagina's**: (1) tracker/GPS/TTN-overzicht, (2) coördinaten, (3) netwerk en verzendaanvragen, (4) batterij/sensor. Het scherm is standaard donker. Een druk op **BOOT/PRG** toont het scherm ongeveer **30 seconden** en wisselt pagina's; de pagina's roteren ook automatisch.
+Het scherm heeft **vier pagina's**: (1) tracker/GPS/TTN-overzicht, (2) coördinaten, (3) netwerk en verzendaanvragen, (4) batterij/sensor. Het scherm is standaard donker. Met **BOOT/PRG** toon je het scherm ongeveer **30 seconden**; nogmaals drukken wisselt naar de volgende pagina. De pagina's wisselen ook automatisch.
 
 Via het dashboard kan een medewerker een TTN-downlink plannen:
 
@@ -177,7 +177,7 @@ Via het dashboard kan een medewerker een TTN-downlink plannen:
 | Scherm 30 seconden aan | **3** | `D1 01` | `0QE=` |
 | Scherm uit | **3** | `D1 00` | `0QA=` |
 
-Een succesvolle API-respons betekent **in de TTN-wachtrij**, niet dat de tracker het commando al heeft uitgevoerd. Class A ontvangt het verzoek pas tijdens de ontvangstvensters na een **volgende uplink**. Zonder beweging kan dat, bij de geplande 12-uursrapportage, lang duren.
+Een succesvolle API-respons bevestigt alleen dat het commando **in de TTN-wachtrij staat**, niet dat de tracker het al heeft uitgevoerd. Class A ontvangt het verzoek pas tijdens de ontvangstvensters na een **volgende uplink**. Zonder beweging kan dat, bij de geplande 12-uursrapportage, lang duren.
 
 ### TTN-sleutels voor firmware
 
@@ -209,7 +209,7 @@ if (!(Test-Path .\keys.h) -and (Test-Path ..\RM_GPS_TTN\keys.h)) {
 
 Controleer het formaat zonder sleutels te tonen en **flash de huidige display-sketch opnieuw**. Alleen een bestand kopiëren verandert de reeds geüploade firmware niet.
 
-**Hashen vervangt de OTAA AppKey niet.** Het apparaat heeft de oorspronkelijke sleutel nodig voor de join; een bestands-SHA-256 kan uitsluitend integriteit controleren. Als sleutels ooit in Git-geschiedenis stonden, moet de AppKey in TTN worden **geroteerd**.
+**Hashen vervangt de OTAA AppKey niet.** Het apparaat heeft de oorspronkelijke sleutel nodig voor de join; een bestands-SHA-256 kan uitsluitend integriteit controleren. Als sleutels ooit in de Git-geschiedenis stonden, moet de AppKey in TTN worden **geroteerd**.
 
 ## TTN-protocol en payload
 
@@ -221,7 +221,7 @@ Controleer het formaat zonder sleutels te tonen en **flash de huidige display-sk
 | 1 | bitflags | Bit 0 GPS geldig, bit 1 beweging, bit 2 batterijmeting aanwezig |
 | 2–5 | int32, big-endian | Latitude × 1.000.000 |
 | 6–9 | int32, big-endian | Longitude × 1.000.000 |
-| 10–13 | uint32, big-endian | GPS Unix-tijd in **UTC**, `0` = onbekend |
+| 10–13 | uint32, big-endian | GPS-Unix-tijd in **UTC**, `0` = onbekend |
 | 14–15 | uint16, big-endian | Ruwe batterijspanning in **mV**, `0` = onbekend |
 | 16 | uint8 | Aantal satellieten |
 | 17 | uint8 | Reden: `1` periodiek/GPS-follow-up, `2` beweging, `3` opstart |
@@ -246,13 +246,13 @@ De online implementatie gebruikt:
 
 | Tabel | Functie |
 | --- | --- |
-| `events` | Ontvangen TTN-uplinks, GPS, batterij, type, framecounter en deduplicatie |
+| `events` | Ontvangen TTN-uplinks, GPS, batterij, type, frameteller en deduplicatie |
 | `tracker_state` | Laatste contact, laatste geldige GPS-positie en actuele telemetrie |
 | `projects` | Projecten, locatie, straal en status |
 | `trackers` | Geregistreerde materialen en unieke DevEUI-koppeling |
 | `project_assignments` | Historie van projecttoewijzingen |
 | `tracker_history` | Geïmporteerde/aanvullende locatiehistorie |
-| `tracker_movement_state` | Referentielocatie en kandidaat-verplaatsing |
+| `tracker_movement_state` | Referentielocatie en mogelijke verplaatsing |
 | `tracker_movement_alerts` | Bevestigde GPS-verplaatsingen |
 | `users` | Medewerkers, rollen, Authenticator-koppelstatus |
 | `auth_enrollments` | Eenmalige, gehashte activatiecodes |
@@ -305,7 +305,7 @@ cd cloudflare
 npm ci
 ~~~
 
-Bij een bestaande checkout: bewaar lokale sleutels, databaseback-ups en niet-gecommitte configuraties voordat je `git pull --ff-only` uitvoert.
+Bij een bestaande checkout: bewaar lokale sleutels, databaseback-ups en niet-gecommitteerde configuratiebestanden voordat je `git pull --ff-only` uitvoert.
 
 ### 2. Bestaande Cloudflare-configuratie controleren
 
@@ -395,7 +395,7 @@ Gebruik **HTTPS**. Deel de TTN-AppKey van het fysieke apparaat niet met de Worke
 1. Maak een TTN **applicatie-API-key** met `Write downlink application traffic`.
 2. Sla die op als Worker-secret `TTN_DOWNLINK_API_KEY`.
 3. Open een geregistreerde tracker die minstens één TTN-uplink heeft verstuurd.
-4. Klik op **Scherm 30 sec aan**; het dashboard moet melden dat TTN het verzoek heeft geaccepteerd voor de wachtrij.
+4. Klik op **Scherm 30 sec aan**; het dashboard moet melden dat TTN het verzoek in de wachtrij heeft geplaatst.
 5. Controleer na de **volgende uplink** of de Heltec de downlink ontvangt. Test vervolgens **Scherm uit**.
 
 **NB:** de firmware moet de actuele **display-sketch** draaien; een oudere firmwareversie herkent deze FPort-3-commando's mogelijk niet.
@@ -426,7 +426,7 @@ npm start
 
 Standaardadres: **http://127.0.0.1:8080**.
 
-De Node-server leest standaard **`../Hardware/data/gps_tracking.db`**, net als de Python-ontvanger. Overschrijf `RM_GPS_DB_PATH` alleen als beide processen bewust naar **dezelfde** lokale database verwijzen. Voor een nieuw lokaal adminaccount: lees `dashboard-demo/add-admin.js`; maak niet zonder noodzaak extra adminaccounts in bestaande installaties.
+De Node-server leest standaard **`../Hardware/data/gps_tracking.db`**, net als de Python-ontvanger. Overschrijf `RM_GPS_DB_PATH` alleen als beide processen bewust naar **dezelfde** lokale database verwijzen. Voor het aanmaken van een nieuw lokaal beheerdersaccount: raadpleeg `dashboard-demo/add-admin.js`; maak niet zonder noodzaak extra adminaccounts in bestaande installaties.
 
 De lokale API geeft een SSE-signaal bij nieuwe snapshots. Browser- en dashboardverwerking kunnen vertragen door het netwerk of een gestopte ontvanger, maar wijzigen geen TTN-uplinks op de cloudbackend.
 
@@ -440,14 +440,14 @@ De lokale API geeft een SSE-signaal bij nieuwe snapshots. Browser- en dashboardv
 | `user` | Beheeracties voor projecten/trackers, projecttoewijzingen en schermcommando's |
 | `viewer` | Beveiligde gegevens bekijken, geen wijzigende acties |
 
-Inloggen gebruikt een Nederlands telefoonnummer en een eenmalig geactiveerde **Authenticator/TOTP**-koppeling. Sessies zijn ondertekend, via `HttpOnly`-cookies; er is rate limiting op foutieve codes. De `BOOTSTRAP_TOKEN` is uitsluitend bestemd voor de **allereerste** installatie.
+Inloggen verloopt via een Nederlands telefoonnummer en een eenmalig geactiveerde **Authenticator/TOTP**-koppeling. Sessies zijn ondertekend en worden via `HttpOnly`-cookies beheerd. Het aantal foutieve inlogpogingen wordt beperkt. De `BOOTSTRAP_TOKEN` is uitsluitend bestemd voor de **allereerste** installatie.
 
 **Veiligheidsregels:**
 
 - Commit **nooit** `keys.h`, TTN-AppKeys, MQTT/API-tokens, `.dev.vars`, sessiegeheimen, TOTP-sleutels, of databases met persoonsgegevens.
-- `.gitignore` voorkomt nieuwe onbedoelde commits, maar **verwijdert geen oude geheimen uit Git-geschiedenis**. Eerder gedeelde OTAA- en authenticatiegeheimen moeten worden geroteerd.
+- `.gitignore` voorkomt nieuwe onbedoelde commits, maar **verwijdert geen oude geheimen uit de Git-geschiedenis**. Eerder gedeelde OTAA- en authenticatiegeheimen moeten worden geroteerd.
 - De TTN-downlink-API-key hoort **alleen** in Worker-secrets; niet in browser-JavaScript.
-- Gebruik voor D1 schemawijzigingen officiële migraties, back-ups en een afzonderlijke testomgeving. De GitHub-deployworkflow **past geen D1-migraties automatisch toe**.
+- Gebruik voor D1-schemawijzigingen officiële migraties, back-ups en een afzonderlijke testomgeving. De GitHub-deployworkflow **past geen D1-migraties automatisch toe**.
 - Verwerk locatiegegevens van personen/medewerkers alleen met passende AVG-grondslag, toegangsbeleid, bewaartermijn, informatieplicht en beveiliging.
 - Voor productie zijn aanvullende maatregelen nodig rond rol-/klantscheiding, sleutelbeheer, D1-herstel, retentie, logging en incidentafhandeling.
 
@@ -479,7 +479,7 @@ GitHub Actions bevat:
 - [Cloudflare GPS Full Dashboard CI](.github/workflows/cloudflare-gps-check.yml) — payload, auth, schema en lokale Worker-E2E.
 - [Deploy GPS dashboard to Cloudflare](.github/workflows/deploy-cloudflare.yml) — bestaande Worker/assets; vereist GitHub Actions-secrets `CLOUDFLARE_API_TOKEN` en `CLOUDFLARE_ACCOUNT_ID`. Zonder deze secrets **geen** automatische deployment; handmatig `wrangler deploy` blijft mogelijk.
 
-**Huidige CI-status (december 2026):** de Cloudflare-pipeline is groen. De GPS-pipeline faalt op ontbrekende **oude** bestanden na de commits die `RM_GPS_TTN/`, `RM_Battery_Test/` en de keys-herstelhelper verwijderden; enkele statische contracttests verwachten die bestanden nog. Dit is een **test-/repositoryregressie**, niet op zichzelf bewijs dat de nieuwe Heltec-uplinks niet werken. Werk die tests afzonderlijk bij of herstel de bestanden bewust; draai niet stilzwijgend het opruimen terug.
+**Huidige CI-status (december 2026):** de Cloudflare-pipeline is groen. De GPS-pipeline faalt op ontbrekende **oude** bestanden na de commits die `RM_GPS_TTN/`, `RM_Battery_Test/` en de keys-herstelhelper verwijderden; enkele statische contracttests verwachten die bestanden nog. Dit is een **test-/repositoryregressie**, niet op zichzelf bewijs dat de nieuwe Heltec-uplinks niet werken. Werk de tests afzonderlijk bij of herstel de bestanden bewust; draai de opschoning niet ongemerkt terug.
 
 **Tests zijn geen vervanging voor radioproeven.** Een echte end-to-end-controle is:
 
@@ -495,7 +495,7 @@ Bewijs de lagen afzonderlijk: **MAC-aanvraag ≠ TTN-ontvangst ≠ succesvolle w
 
 | Symptoom | Waarschijnlijke oorzaak / controle |
 | --- | --- |
-| `TTN UIT: lokale keys.h ontbreekt...` | Display-sketch zoekt `keys.h` in **eigen** map; controleer lokale sleutels, herflash en `LoRaWAN DevEUI: CUSTOM` |
+| `TTN UIT: lokale keys.h ontbreekt...` | Display-sketch zoekt `keys.h` in **eigen** map; controleer de lokale sleutels, flash de firmware opnieuw en kies `LoRaWAN DevEUI: CUSTOM` |
 | `joining...` maar `TTN_JOIN=NEE` | Join-request en Join-accept in TTN bekijken; gateway-downlink, RX-vensters, EU868 en antenne controleren |
 | `TTN_JOIN=JA`, maar geen nieuwe TTN-uplink | `TX_REQUESTS` is alleen MAC-acceptatie; kijk bij TTN Live Data naar werkelijk ontvangen FPort-2-berichten |
 | `Fail to send webhook` | HTTP-status, exact pad `/api/ttn/uplink`, `ttn-ingest`, wachtwoord, app-ID en Worker-logs controleren |
@@ -505,7 +505,7 @@ Bewijs de lagen afzonderlijk: **MAC-aanvraag ≠ TTN-ontvangst ≠ succesvolle w
 | Dashboard toont oude GPS-positie | Nieuwste uplink kan **geen GPS-fix** hebben; de vorige geldige locatie wordt bewust bewaard |
 | `TTN downlink API-key is nog niet ingesteld` | Stel `TTN_DOWNLINK_API_KEY` in als Cloudflare Worker-secret |
 | Schermknop ingepland, scherm blijft donker | Wacht op **volgende uplink**; controleer downlink in TTN, firmwareversie en hardwarebacklight |
-| Batterij geeft vreemde waarde | ADC is ongekalibreerd; controleer echte accu, voeding en multimeter |
+| Batterijmeting geeft een afwijkende waarde | ADC is ongekalibreerd; controleer echte accu, voeding en multimeter |
 | Lokale trackerdata wordt niet ververst | Staat Python MQTT-ontvanger aan? Lezen Python en Node dezelfde `gps_tracking.db`? |
 
 Voor actuele foutmeldingen: bekijk de **Worker-logs** (`npx.cmd wrangler tail rm-gps-tracker`), de **TTN Live Data** en de **D1-events**. Log of deel geen geheimen.
@@ -531,7 +531,7 @@ Smart-World-Project-GPS-tracker/
 │   ├── src/                        # Worker, auth, payloads, database, downlinks
 │   ├── public/                     # Online RM-dashboard
 │   ├── scripts/                    # Lokale E2E en gecontroleerde migratie
-│   ├── tests/                      # Tests en schemas
+│   ├── tests/                      # Tests en schema's
 │   ├── wrangler.toml               # Worker-/D1-configuratie
 │   └── README.md                   # Volledige cloudinstallatie
 ├── dashboard-demo/                # Lokale Node.js-dashboardvariant
@@ -545,13 +545,13 @@ Smart-World-Project-GPS-tracker/
 
 **Voor een realistische productie-uitrol zijn minimaal de volgende werkzaamheden nodig:**
 
-1. **Batterij en energie:** ADC ijken, echte accugevoede opstart bevestigen, diep slaapverbruik meten, LIS2DW12-interrupt/wake implementeren, temperatuur en levensduur testen.
+1. **Batterij en energie:** ADC ijken, opstarten op accuvoeding testen, stroomverbruik in diepe slaap meten, LIS2DW12-interrupt/wake implementeren, temperatuur en levensduur testen.
 2. **Radio en dekking:** onder verschillende omstandigheden EU868-dekking, gatewaycapaciteit, ontvangstvertragingen, storingen en de werkelijke uplinkaflevering meten.
-3. **Schaalbaarheid:** meerdere duizenden trackers vereisen capaciteitstests, retentie, paging, monitoring en een netwerkcontract/SLA. Bij 3.000–4.000 trackers en twee geplande berichten per dag gaat het al om **6.000–8.000 geplande uplinks per dag**, exclusief bewegings- en vervolgberichten.
-4. **Schermdownlink:** fysieke end-to-endcontrole van **aan/uit** met de actuele firmware, juiste TTN REST-rechten en Class A-timing.
+3. **Schaalbaarheid:** meerdere duizenden trackers vereisen capaciteitstests, retentie, paginering, monitoring en een netwerkcontract/SLA. Bij 3.000–4.000 trackers en twee geplande berichten per dag gaat het al om **6.000–8.000 geplande uplinks per dag**, exclusief bewegings- en vervolgberichten.
+4. **Schermdownlink:** een fysieke end-to-endcontrole van **aan/uit** met de actuele firmware, juiste TTN REST-rechten en Class A-timing.
 5. **Beveiliging:** historische secrets roteren, back-up/restore oefenen, gebruikersrechten en AVG-verplichtingen vastleggen, eventueel project-/organisatie-isolatie toevoegen.
 6. **Beheer en deployment:** GitHub Actions Cloudflare-secrets correct configureren; productie- en testomgevingen scheiden, schemawijzigingen beheerst uitrollen.
-7. **Hardwareproduct:** behuizing, IP-bescherming, montage, diefstalbestendigheid, certificering, onderhoud en installatieprocedure bepalen.
+7. **Hardwareproduct:** behuizing, IP-bescherming, montage, diefstalbestendigheid, certificering, onderhoud en de installatieprocedure bepalen.
 
 Dit project is een **bewijs van werking voor de gekozen prototypeopzet**, geen claim van gegarandeerde landelijke dekking, realtime GPS, lange batterijduur of een bewezen uitrol naar 4.000 apparaten.
 
@@ -569,4 +569,4 @@ Dit project is een **bewijs van werking voor de gekozen prototypeopzet**, geen c
 
 Er staat momenteel **geen projectbrede `LICENSE` in de repository-root**. Daardoor is er hier geen expliciete algemene hergebruiklicentie opgegeven. Bepaal de licentie- en overdrachtsafspraken met de projecteigenaar vóór verdere publicatie of distributie. De bibliotheken onder `libraries/` kunnen **eigen licenties** en auteursrechtvermeldingen hebben; respecteer die bij gebruik.
 
-Wijzigingen bij voorkeur via een aparte branch en pull request, met tests en een duidelijke beschrijving van eventuele impact op firmware, TTN-payload, D1-schema en bestaande gebruikers-/trackerdata.
+Wijzigingen bij voorkeur via een aparte branch en pull request, met tests en een duidelijke beschrijving van eventuele impact op firmware, TTN-payload, D1-schema en bestaande gebruikers- en trackergegevens.
