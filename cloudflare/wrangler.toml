@@ -1,0 +1,17 @@
+name = "rm-gps-tracker"
+main = "src/index.js"
+compatibility_date = "2026-12-15"
+workers_dev = true
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+run_worker_first = true
+
+[vars]
+# Non-secret. Set to YOUR TTN application ID before deploying.
+TTN_APPLICATION_ID = "REPLACE_WITH_TTN_APP_ID"
+
+# Run `npx wrangler d1 create rm-gps-cloud --binding DB --update-config`.
+# Wrangler adds the real [[d1_databases]] binding with your database UUID.
+# Never commit credentials; database UUID and TTN application ID are not secrets.

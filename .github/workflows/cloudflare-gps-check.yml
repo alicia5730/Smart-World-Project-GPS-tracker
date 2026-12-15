@@ -1,0 +1,29 @@
+name: Cloudflare GPS Starter Tests
+
+on:
+  push:
+    branches: ["fix/gps-motion-ttn-pipeline"]
+    paths:
+      - "cloudflare/**"
+      - ".github/workflows/cloudflare-gps-check.yml"
+  pull_request:
+    paths:
+      - "cloudflare/**"
+      - ".github/workflows/cloudflare-gps-check.yml"
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: JavaScript payload and session tests
+        run: cd cloudflare && npm test
+      - name: SQLite migration/trigger tests
+        run: python3 cloudflare/tests/test_schema.py
+      - name: JavaScript syntax checks
+        run: |
+          node --check cloudflare/src/index.js
+          node --check cloudflare/public/app.js

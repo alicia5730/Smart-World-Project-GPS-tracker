@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Inloggen · RM GPS Cloud</title>
+  <link rel="stylesheet" href="/styles.css"><script defer src="/login.js"></script>
+</head>
+<body class="login-page">
+  <main class="login-card">
+    <div class="logo">RM<span class="logo-dot">●</span>GPS <small>CLOUD</small></div>
+    <div class="eyebrow">BEVEILIGDE TOEGANG</div>
+    <h1>Welkom terug.</h1>
+    <p class="muted">Meld je aan om de actuele locaties en status van je GPS-trackers te bekijken.</p>
+    <form id="loginForm">
+      <label for="password">Dashboardwachtwoord</label>
+      <input id="password" name="password" type="password" minlength="1" required autocomplete="current-password" autofocus placeholder="Vul je wachtwoord in">
+      <p class="error" id="error" role="alert" aria-live="polite"></p>
+      <button class="primary" type="submit" id="loginButton">Inloggen <span aria-hidden="true">→</span></button>
+    </form>
+    <p class="micro">Pilotomgeving · Eén beheerderswachtwoord · Later uitbreidbaar naar eigen gebruikersaccounts.</p>
+  </main>
+</body>
+</html>

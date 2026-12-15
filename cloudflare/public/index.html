@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RM GPS · Live tracker dashboard</title>
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="anonymous">
+  <script defer src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous"></script>
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="container topbar-inner">
+      <div class="logo">RM<span class="logo-dot">●</span>GPS <small>CLOUD</small></div>
+      <div class="topbar-actions"><span class="online-indicator"><span class="pulse"></span> TTN → Cloudflare</span><button id="logout" class="ghost">Uitloggen</button></div>
+    </div>
+  </header>
+  <main class="container dashboard">
+    <div class="page-title"><div><div class="eyebrow">RM VERKEERSTECHNIEK / GPS-TRACKING</div><h1>Tracker overzicht</h1><p class="muted">Live data rechtstreeks uit The Things Network. Geen localhost nodig.</p></div><div class="refresh-info" id="lastRefresh">Nog niet bijgewerkt</div></div>
+    <section class="metrics" aria-label="Status">
+      <div class="metric"><div class="metric-label">Trackers op deze pagina</div><div class="metric-value" id="trackerCount">—</div><div class="metric-hint">Maximaal 100 per pagina</div></div>
+      <div class="metric"><div class="metric-label">Met GPS-locatie</div><div class="metric-value" id="gpsCount">—</div><div class="metric-hint">Laatste geldige fix wordt bewaard</div></div>
+      <div class="metric"><div class="metric-label">Binnen 24 uur gezien</div><div class="metric-value" id="recentCount">—</div><div class="metric-hint">Op basis van TTN ontvangst</div></div>
+      <div class="metric"><div class="metric-label">Bewegingsmelding als laatste</div><div class="metric-value" id="motionCount">—</div><div class="metric-hint">Laatste berichttype</div></div>
+    </section>
+    <div id="status" class="status-message" role="status" aria-live="polite">Bezig met laden…</div>
+    <section class="workspace">
+      <section class="panel map-panel" aria-label="Tracker locaties"><div class="panel-heading"><div><h2>Locaties</h2><p>Alleen trackers met een geldige GPS-fix verschijnen op de kaart.</p></div><button id="fitMap" class="small-button">Toon alle</button></div><div id="map" role="img" aria-label="Interactieve kaart van trackers"></div><p class="map-note">Kaarttegels van OpenStreetMap worden geladen wanneer je dit dashboard opent.</p></section>
+      <aside class="panel details-panel"><div class="panel-heading"><div><h2>Tracker details</h2><p>Selecteer een tracker om de recente berichten te bekijken.</p></div></div><div id="details" class="details-empty">Nog geen tracker geselecteerd.</div></aside>
+    </section>
+    <section class="panel table-panel"><div class="panel-heading"><div><h2>Alle trackers</h2><p>Verversing automatisch iedere 20 seconden · Alleen echte TTN-berichten.</p></div><div class="search-wrap"><label for="search">Zoek op ID of DevEUI</label><input id="search" type="search" placeholder="Zoek een tracker..." maxlength="64"></div></div>
+    <div class="table-scroll"><table><thead><tr><th>Tracker</th><th>Laatst gezien</th><th>Gebeurtenis</th><th>Batterij</th><th>GPS-locatie</th><th>Actie</th></tr></thead><tbody id="trackerRows"><tr><td colspan="6">Laden...</td></tr></tbody></table></div>
+    <div class="pagination"><button id="previous" class="small-button" disabled>Vorige</button><span id="pageNumber">Pagina 1</span><button id="next" class="small-button" disabled>Volgende</button></div></section>
+    <footer>RM GPS Cloud · Prototype voor testen · Opschaling: accounts per klant, archivering en monitoring worden later toegevoegd.</footer>
+  </main>
+</body>
+</html>
