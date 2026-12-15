@@ -4,7 +4,9 @@ const { DatabaseSync } = require('node:sqlite');
 
 const DB_DIR = path.join(__dirname, 'data');
 // Eén SQLite database voor TTN-uplinks, projecten, materialen en gebruikers.
-const DB_PATH = path.resolve(__dirname, '..', 'Hardware', 'data', 'gps_tracking.db');
+const DB_PATH = process.env.RM_GPS_DB_PATH
+  ? path.resolve(process.env.RM_GPS_DB_PATH)
+  : path.resolve(__dirname, '..', 'Hardware', 'data', 'gps_tracking.db');
 fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
 
 fs.mkdirSync(DB_DIR, { recursive: true });
@@ -129,60 +131,29 @@ function nextProjectNumber() {
 }
 
 function getAllData() {
-  const projectRows = db
-    .prepare(
-      `SELECT project_number AS projectNumber, project, plaats, lat, lon,
-              radius_km AS radiusKm, status, created_at AS createdAt
-       FROM projects
-       ORDER BY created_at DESC`
-    )
-    .all();
-
-  const projects = {};
-  for (const p of projectRows) {
-    projects[p.project] = {
-      projectNumber: p.projectNumber,
-      plaats: p.plaats,
-      lat: p.lat,
-      lon: p.lon,
-      radiusKm: p.radiusKm,
-      status: p.status,
-      createdAt: p.createdAt
-    };
-  }
-
-  const trackerRows = db
-    .prepare(
-      `SELECT id, dev_eui AS devEui, materiaal, type, bordcode, project,
-              locatie_naam AS locatieNaam, lat, lon,
-              laatst_bijgewerkt AS laatstBijgewerkt, last_gps_at AS lastGpsAt,
-              batterij_pct AS batterijPct, batterij_spanning AS batterijSpanning
-       FROM trackers
-       ORDER BY id ASC`
-    )
-    .all();
-
-  const historyStmt = db.prepare(
-    'SELECT tijd, plaats, lat, lon FROM tracker_history WHERE tracker_id = ? ORDER BY tijd ASC LIMIT 30'
-  );
-  const assignStmt = db.prepare(
-    'SELECT project_number AS projectNumber, project_name AS projectName, assigned_at AS assignedAt, unassigned_at AS unassignedAt, note FROM project_assignments WHERE tracker_id = ? ORDER BY assigned_at DESC LIMIT 20'
-  );
-
-  const trackers = trackerRows.map((t) => ({
-    ...t,
-    history: historyStmt.all(t.id),
-    assignments: assignStmt.all(t.id)
-  }));
-
-  return { projects, trackers };
+  const snapshot = getLiveSnapshot();
+  const projects = Object.fromEntries(snapshot.projects.map(p => [
+    p.project,
+    { projectNumber: p.projectNumber, plaats: p.plaats, lat: p.lat, lon: p.lon,
+      radiusKm: p.radiusKm, status: p.status, createdAt: p.createdAt }
+  ]));
+  const assignments = db.prepare(
+    'SELECT project_number AS projectNumber,project_name AS projectName,assigned_at AS assignedAt,unassigned_at AS unassignedAt,note FROM project_assignments WHERE tracker_id=? ORDER BY assigned_at DESC LIMIT 20');
+  return {
+    projects,
+    trackers: snapshot.trackers.map(t => ({
+      ...t, assignments: t.registered ? assignments.all(t.id) : []
+    }))
+  };
 }
 
 // Project- en materiaalregistratie + TTN-telemetrie worden hier gecombineerd.
 // Het Python-proces schrijft de ruwe, ongewijzigde events en live JSON.
 // Er is géén tweede kopie van GPS-metingen in tracker_history nodig.
 function getLiveSnapshot() {
-  const livePath = path.join(__dirname, 'data', 'live-trackers.json');
+  const livePath = process.env.RM_LIVE_JSON_PATH
+    ? path.resolve(process.env.RM_LIVE_JSON_PATH)
+    : path.join(__dirname, 'data', 'live-trackers.json');
   let incoming = { trackers: [] };
   try { incoming = JSON.parse(fs.readFileSync(livePath, 'utf8')); }
   catch (err) { if (err.code !== 'ENOENT') console.warn('Ongeldige live snapshot:', err.message); }
