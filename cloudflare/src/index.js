@@ -14,10 +14,20 @@ const RESPONSE_HEADERS = {
 };
 const json=(data,status=200,extra={})=>new Response(JSON.stringify(data),{status,headers:{...RESPONSE_HEADERS,...extra}});
 const problem=(error,status=400)=>json({ok:false,error},status);
-const hasSecrets=env=>Boolean(env.DB && env.ASSETS && typeof env.SESSION_SECRET==='string' &&
-  env.SESSION_SECRET.length>=32 && typeof env.TTN_WEBHOOK_PASSWORD==='string' &&
-  env.TTN_WEBHOOK_PASSWORD.length>=24 && typeof env.TTN_APPLICATION_ID==='string' &&
-  env.TTN_APPLICATION_ID && !env.TTN_APPLICATION_ID.startsWith('REPLACE_'));
+// Laat alleen een naam/voorwaarde in Worker-logs zien, NOOIT secrets of hun waarden.
+const coreProblems=env=>[
+  ...(typeof env.DB?.prepare==='function'?[]:['DB D1-binding ontbreekt']),
+  ...(typeof env.ASSETS?.fetch==='function'?[]:['ASSETS-binding ontbreekt']),
+  ...(typeof env.SESSION_SECRET==='string' && env.SESSION_SECRET.length>=32
+    ?[]:['SESSION_SECRET ontbreekt of is korter dan 32 tekens'])
+];
+const webhookProblems=env=>[
+  ...(typeof env.TTN_WEBHOOK_PASSWORD==='string' && env.TTN_WEBHOOK_PASSWORD.length>=24
+    ?[]:['TTN_WEBHOOK_PASSWORD ontbreekt of is korter dan 24 tekens']),
+  ...(typeof env.TTN_APPLICATION_ID==='string' && env.TTN_APPLICATION_ID.trim() &&
+       !env.TTN_APPLICATION_ID.startsWith('REPLACE_')
+    ?[]:['TTN_APPLICATION_ID ontbreekt of is ongeldig'])
+];
 const bootstrapAvailable=env=>typeof env.BOOTSTRAP_TOKEN==='string' && env.BOOTSTRAP_TOKEN.length>=32;
 const validOrigin=request=>!request.headers.has('Origin') || request.headers.get('Origin')===new URL(request.url).origin;
 async function readJson(request,max=65536){
@@ -177,10 +187,25 @@ function secureAssets(response){
 }
 async function route(request,env){
   const url=new URL(request.url),path=url.pathname,method=request.method;
-  if(path==='/api/health'&&method==='GET')return json({ok:true,service:'rm-gps-cloud',dashboard:'rm-original-v2'});
-  if(!hasSecrets(env))return problem('Cloudflare setup ontbreekt: controleer D1, SESSION_SECRET, TTN_WEBHOOK_PASSWORD en TTN_APPLICATION_ID',503);
+  if(path==='/api/health'&&method==='GET')return json({
+    ok:coreProblems(env).length===0,service:'rm-gps-cloud',dashboard:'rm-original-v2',
+    ttnConfigured:webhookProblems(env).length===0
+  },coreProblems(env).length===0?200:503);
+  const missing=coreProblems(env);
+  if(missing.length){
+    console.error('RM Worker setup onvolledig:',missing.join('; '));
+    return problem('Cloudflare dashboard configuratie ontbreekt: zie Worker-logs voor de ontbrekende binding/secret.',503);
+  }
   if(method!=='GET'&&method!=='HEAD'&&!validOrigin(request))return problem('Ongeldige request Origin.',403);
-  if(path==='/api/ttn/uplink')return method==='POST'?inbound(request,env):problem('POST vereist',405);
+  if(path==='/api/ttn/uplink'){
+    if(method!=='POST')return problem('POST vereist',405);
+    const missingWebhook=webhookProblems(env);
+    if(missingWebhook.length){
+      console.error('RM TTN webhook configuratie onvolledig:',missingWebhook.join('; '));
+      return problem('TTN webhook is niet geconfigureerd: zie Worker-logs.',503);
+    }
+    return inbound(request,env);
+  }
   if(path==='/api/bootstrap/status'&&method==='GET')return json({setupRequired:!(await isBootstrapped(env)),bootstrapConfigured:bootstrapAvailable(env)});
   if(path==='/api/bootstrap/admin')return method==='POST'?bootstrapAdmin(request,env):problem('POST vereist',405);
   if(path==='/api/bootstrap/import')return method==='POST'?bootstrapImport(request,env):problem('POST vereist',405);
