@@ -40,6 +40,8 @@ jobs:
         run: node --test dashboard-demo/test-integration.js
       - name: Install Node dependencies (dashboard HTTP integration)
         run: npm ci --prefix dashboard-demo
+      - name: Test retrying Heltec USB identity handshake
+        run: node --test dashboard-demo/test-tracker-usb.js
       - name: Test local admin provisioning
         run: node --test dashboard-demo/test-admin-cli.js
       - name: Boot the dashboard and check secure API routes
