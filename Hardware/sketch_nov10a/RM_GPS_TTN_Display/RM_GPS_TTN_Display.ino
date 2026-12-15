@@ -375,6 +375,18 @@ void setup() {
   Serial.begin(115200);
   delay(1200);
   Serial.println("RM_HELTEC_READY fw=v2");
+    #if __has_include("keys.h")
+    Serial.println("KEYS: keys.h GEVONDEN");
+  #else
+    Serial.println("KEYS: keys.h NIET GEVONDEN");
+  #endif
+
+  Serial.printf(
+    "Sleutellengtes: DevEUI=%u JoinEUI=%u AppKey=%u\n",
+    (unsigned)strlen(TTN_DEV_EUI),
+    (unsigned)strlen(TTN_JOIN_EUI),
+    (unsigned)strlen(TTN_APP_KEY)
+  );
   Serial.println("RM-GPS-Display-v3 (TFT, GPS, TTN, LIS, batterij)");
   Mcu.begin(HELTEC_BOARD,SLOW_CLK_TPYE);
   setenv("TZ","UTC0",1);tzset();
