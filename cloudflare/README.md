@@ -172,3 +172,23 @@ npx.cmd wrangler d1 execute DB --remote --command "SELECT id,device_id,received_
 
 If new TTN uplinks are seen but D1 stays empty, inspect TTN webhook delivery
 and TTN Application ID/Basic Auth; do not change Heltec radio keys.
+
+## RM-opdrachtgever: twee rapporten per dag en batterijstatus
+
+- USB-prototype: twee geplande uplinks per 24 uur (~12h na de eerste MAC-aanvaarde TX);
+  bewegingen en GPS-follow-ups resetten de 12u-klok niet.
+- Ieder **bestaand 18-byte FPort 2 RM-GPS-v2-bericht** bevat reeds batterijspanning,
+  satellieten en reden (periodiek/beweging/opstart). Er is geen D1-migratie nodig.
+- Firmware dempt ADC-uitschieters door de mediaan van vijf metingen. De waarden
+  zijn **niet gekalibreerd**: het dashboard toont volts en expliciete status
+  `Spanning gemeten (ongekalibreerd)`, `Lage spanningsmeting — controleren` of
+  `Onbekend`. Geen verzonnen 100%, 365 dagen restduur of definitieve waarschuwing
+  voor lege accu. Controleer de echte accu eerst met een multimeter.
+- Na 30 uur zonder TTN-contact volgt een offline-waarschuwing (twee gemiste
+  twaalfuurs-rapporten plus zes uur marge). Geofence-afwijking wordt daarbij vermeld.
+- Excel-CSV heeft een extra kolom `Batterijstatus (indicatief)`.
+- Dit levert geen exacte kloktijden 08:00/20:00 of schema over reboot heen.
+  `USB_TESTMODUS=true` blijft continu GPS, TFT en LIS draaien; zonder
+  low-power-wake en gemeten stroomverbruik is de batterijlevensduur onbekend.
+- Gratis TTN Community is geschikt voor prototype, niet als vanzelfsprekend
+  bedrijfsnetwerk voor 3.000–4.000 trackers. Check kosten, dekking en airtime.

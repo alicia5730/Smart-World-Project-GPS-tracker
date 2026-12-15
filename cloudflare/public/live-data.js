@@ -48,6 +48,8 @@
 
   function batteryLabel(t) {
     if (Number.isFinite(t.batterijPct)) return t.batterijPct + '%';
+    if (Number.isFinite(t.batterijSpanning))
+      return t.batterijSpanning.toFixed(2) + ' V (ruw; % onbekend)';
     return 'Onbekend';
   }
 
@@ -74,7 +76,8 @@
       laatstBijgewerkt: t.laatstBijgewerkt || null,
       laatsteGpsFix: t.laatsteGpsFix || null,
       batterijPct: numeric(t.batterijPct),
-      batterijSpanning: numeric(t.batterijSpanning)
+      batterijSpanning: numeric(t.batterijSpanning),
+      batterijStatus: String(t.batterijStatus || 'Onbekend')
     };
     item.history = (historyCache.get(item.devEui) || (Array.isArray(t.history) ? t.history : [])).filter(function (h) {
       return h && Number.isFinite(Number(h.lat)) && Number.isFinite(Number(h.lon)) &&
@@ -91,22 +94,28 @@
     const now = referenceNowMs || Date.now();
     const project = PROJECTS[t.project];
     const contact = t.laatstBijgewerkt ? Date.parse(t.laatstBijgewerkt) : NaN;
-    const offline = !Number.isFinite(contact) || now - contact > 24 * 3600000;
+    // 2 berichten/dag: twee gemiste rapporten plus 6 uur marge.
+    const offline = !Number.isFinite(contact) || now - contact > 30 * 3600000;
     t.afstandKm = null;
 
     if (project && coords(t) && Number.isFinite(project.lat) &&
         Number.isFinite(project.lon)) {
       t.afstandKm = haversineKm(project.lat, project.lon, t.lat, t.lon);
-      if (t.afstandKm > project.radiusKm) {
-        t.status = 'moved';
-        t.melding = 'Afwijkende locatie: ' + t.afstandKm.toFixed(1) +
-          ' km van project ' + t.project + '.';
-        return t;
-      }
     }
     if (offline) {
       t.status = 'offline';
-      t.melding = 'Al langer dan 24 uur geen bericht via TTN ontvangen.';
+      t.melding = !Number.isFinite(contact)
+        ? 'Nog nooit een TTN-bericht ontvangen.'
+        : 'Al langer dan 30 uur geen TTN-bericht: controleer batterij, bereik of tracker.';
+      if (project && Number.isFinite(t.afstandKm) && t.afstandKm > project.radiusKm) {
+        t.melding += ' De laatst bekende locatie ligt ook buiten project ' + t.project + '.';
+      }
+      return t;
+    }
+    if (project && Number.isFinite(t.afstandKm) && t.afstandKm > project.radiusKm) {
+      t.status = 'moved';
+      t.melding = 'Afwijkende locatie: ' + t.afstandKm.toFixed(1) +
+        ' km van project ' + t.project + '.';
       return t;
     }
     if (Number.isFinite(t.batterijPct) && t.batterijPct < 20) {
@@ -323,8 +332,9 @@
       '<div class="detail-item-value">' + esc(t.locatieNaam) + '</div></div>',
       '<div class="detail-item"><div class="detail-item-label">Laatste TTN-contact</div>',
       '<div class="detail-item-value">' + esc(dateLabel(t.laatstBijgewerkt)) + '</div></div>',
-      '<div class="detail-item"><div class="detail-item-label">Batterij</div>',
-      '<div class="detail-item-value">' + esc(batteryLabel(t)) + '</div></div>',
+      '<div class="detail-item"><div class="detail-item-label">Batterijstatus (indicatief)</div>',
+      '<div class="detail-item-value">' + esc(t.batterijStatus) +
+        '<div class="coords">' + esc(batteryLabel(t)) + '</div></div></div>',
       '<div class="detail-item"><div class="detail-item-label">Spanning (ruw)</div>',
       '<div class="detail-item-value">' + (Number.isFinite(t.batterijSpanning)
         ? t.batterijSpanning.toFixed(2) + ' V (ongekalibreerd)' : 'Onbekend') +
@@ -373,7 +383,7 @@
       const position = coords(t)
         ? (t.lat.toFixed(6) + ', ' + t.lon.toFixed(6)) : 'Geen GPS-positie';
       const lastGps = gpsTime(t);
-      const battery = batteryLabel(t);
+      const battery = t.batterijStatus === 'Onbekend' ? batteryLabel(t) : t.batterijStatus;
       return '<tr data-id="' + esc(t.id) + '"' +
         (t.id === selectedId ? ' class="selected"' : '') + '>' +
         '<td><strong>' + esc(t.materiaal) + '</strong></td>' +
@@ -385,7 +395,7 @@
           '<div class="coords">TTN-contact</div></td>' +
         '<td>' + esc(battery) +
           (Number.isFinite(t.batterijSpanning)
-            ? '<div class="coords">' + t.batterijSpanning.toFixed(2) + ' V</div>'
+            ? '<div class="coords">' + t.batterijSpanning.toFixed(2) + ' V (ruw)</div>'
             : '') + '</td>' +
         '<td><span class="badge badge-' + esc(t.status) + '">' +
           esc(meta.label) + '</span></td></tr>';
