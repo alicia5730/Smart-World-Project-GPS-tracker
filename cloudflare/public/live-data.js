@@ -625,12 +625,16 @@
       const response = await fetch('/api/trackers', {
         cache: 'no-store', credentials: 'same-origin'
       });
+      if (response.status === 401 || response.status === 403) {
+        showDataBanner('Je sessie is verlopen of heeft geen toegang. Log opnieuw in.', true);
+        return;
+      }
       if (!response.ok) throw new Error('Live API HTTP ' + response.status);
       const data = await response.json();
       applySnapshot(data);
     } catch (error) {
       console.error('RM live-gegevens niet beschikbaar', error);
-      showDataBanner('Geen verbinding met live GPS-data. Controleer Cloudflare Worker en TTN-webhook.', true);
+      showDataBanner('Live trackerdata kon niet worden geladen (Cloudflare API). Controleer de Worker-logs.', true);
     } finally {
       refreshing = false;
       if (refreshRequested) {
