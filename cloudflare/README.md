@@ -192,3 +192,34 @@ and TTN Application ID/Basic Auth; do not change Heltec radio keys.
   low-power-wake en gemeten stroomverbruik is de batterijlevensduur onbekend.
 - Gratis TTN Community is geschikt voor prototype, niet als vanzelfsprekend
   bedrijfsnetwerk voor 3.000–4.000 trackers. Check kosten, dekking en airtime.
+
+## Opdrachtgever: batterij en twee updates per dag (15 december 2026)
+
+**Gebaseerd op `Opinion-van-de-opdrachtgever.txt` en het eerdere onderzoeksverslag.**
+
+- **Automatisch twee geplande berichten per 24 uur:** firmware `REPORT_12H`;
+  een eigen interval van 12 uur vanaf de eerste door LoRaMAC geaccepteerde
+  uplink na inschakelen. Bewegingen verschuiven die planning niet. Dit is
+  **niet** een klokvast tijdstip zoals 08:00/20:00; herstarten herstart
+  het interval. EU868/TTN ontvangst is niet gegarandeerd.
+- **Extra bericht bij beweging:** LIS2DW12; na stilstand kan een verse
+  GPS-fix als aparte follow-up komen, mits LoRaWAN dit toelaat.
+- **Batterij bij ieder bericht:** 18-byte FPort 2 RM-GPS-v2 bevat batterij
+  in millivolt op bytes 14–15; Worker verwerkt `battery_v` en toont de
+  ruwe spanning in kaart, detailweergave en Excel-vriendelijke CSV-export.
+- **Indicatieve waarschuwing:** het dashboard markeert een ontvangen ruwe
+  meting onder 3,45 V als `low_battery` met uitleg dat de ADC ongekalibreerd is.
+  Dit is geen gekalibreerd percentage, betrouwbaar laadalarm of voorspelling
+  van batterijduur. Herhaald meten en vergelijken met multimeter is nodig.
+- **Geen contact:** dashboard markeert trackers zonder TTN-contact na 30 uur
+  als offline (twee gemiste 12-uursrapporten en 6 uur marge).
+- **Locatie, materiaal, project en export:** via geregistreerde DevEUI,
+  projecten/geofence, de laatste geldige GPS-coördinaten en CSV-export.
+
+**Nog te onderzoeken / niet bewezen voor productie (3.000–4.000 trackers):**
+kalibratie van batterijmeting en waarschuwingen; werkelijke ontlading,
+GPS-/LoRa-verbruik en batterijduur; LIS2DW12 INT1-wake-up en diepe slaap
+(de USB-testmodus houdt GPS/TFT actief); batterijvoeding zonder USB;
+landelijke LoRaWAN-dekking, gecontracteerd zakelijk netwerk, gatewaycapaciteit,
+airtime/fair-use, migratieprocedure en totale aanschaf-/abonnement-/onderhoudskosten.
+Het gratis TTN Community-netwerk is alleen bedoeld voor het prototype.

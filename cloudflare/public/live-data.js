@@ -118,9 +118,18 @@
         ' km van project ' + t.project + '.';
       return t;
     }
+    // Heltec meet een ruwe, ongekalibreerde spanning, geen betrouwbaar percentage.
+    // Waarschuw indicatief bij een lage spanning, zonder een batterijduur te verzinnen.
     if (Number.isFinite(t.batterijPct) && t.batterijPct < 20) {
       t.status = 'low_battery';
       t.melding = 'Batterij bijna leeg (' + t.batterijPct + '%).';
+      return t;
+    }
+    if (t.batterijStatus && t.batterijStatus.indexOf('Lage spanningsmeting') === 0) {
+      t.status = 'low_battery';
+      t.melding = 'Lage batterijspanning gemeten (' +
+        (Number.isFinite(t.batterijSpanning) ? t.batterijSpanning.toFixed(2) + ' V' : 'onbekend') +
+        '). Meting is ongekalibreerd: controleer batterij en bekabeling met een multimeter.';
       return t;
     }
     if (!project || t.afstandKm === null) {

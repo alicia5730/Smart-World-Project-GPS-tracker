@@ -285,11 +285,13 @@ bool buildFrame(uint8_t reason) {
   uint8_t sats = (gps.satellites.isValid() && gps.satellites.age() <= 10000)
                    ? uint8_t(min(255UL, gps.satellites.value()))
                    : 0;
+  const uint16_t measuredBatteryMv = batteryMv();
   if (!rmEncodeV2(fix, fix ? gps.location.lat() : 0, fix ? gps.location.lng() : 0,
-                  gpsUtc(), reason == 2, batteryMv(), sats, reason, appData)) return false;
+                  gpsUtc(), reason == 2, measuredBatteryMv, sats, reason, appData)) return false;
   appDataSize = 18;
-  Serial.printf("Payload v2: reden=%u, GPS=%s, beweging=%s, %u bytes\n",
-                reason, fix ? "JA" : "NEE", reason == 2 ? "JA" : "NEE", unsigned(appDataSize));
+  Serial.printf("Payload v2: reden=%u, GPS=%s, beweging=%s, batterij=%u mV (ruw), %u bytes\n",
+                reason, fix ? "JA" : "NEE", reason == 2 ? "JA" : "NEE",
+                unsigned(measuredBatteryMv), unsigned(appDataSize));
   if (fix) Serial.printf("LOCATIE %.6f, %.6f\n", gps.location.lat(), gps.location.lng());
   return true;
 }
