@@ -27,6 +27,20 @@ class TFTContractTests(unittest.TestCase):
         self.assertIn("requestImmediateSend(movementPending ? 2 : 1)", self.src)
         self.assertNotIn("const char *TTN_APP_KEY = \"012345", self.src)
 
+    def test_join_radio_is_prioritized_and_motion_is_buffered(self):
+        # The TTN console's join-accept is not proof the board received it.
+        self.assertIn("TTN WACHT OP JOIN-ACCEPT BIJ HELTEC", self.src)
+        self.assertIn("TTN JOIN %s; beweging wacht=%s", self.src)
+        self.assertIn("SCREEN_JOIN_REFRESH_MS = 10000UL", self.src)
+        self.assertIn("BEWEGING: vastgelegd; TTN bericht zodra join", self.src)
+        main = self.src.split("void loop() {", 1)[1]
+        self.assertLess(main.index("Mcu.timerhandler();"),
+                        main.index("pollGps();"))
+        self.assertLess(main.index("Radio.IrqProcess();"),
+                        main.index("drawOverview();"))
+        self.assertIn("if(joined() && (movementPending || followupReady))", self.src)
+        self.assertIn("static const uint32_t MOTION_REARM_IDLE = 30000UL;", self.src)
+
     def test_dec14_gps_uart_order_and_tft_ab_switch(self):
         self.assertIn("static const bool GPS_DIAG_TFT_OFF = false;", self.src)
         self.assertLess(self.src.index("Serial1.begin(115200,SERIAL_8N1,GPS_RX,GPS_TX);"),
