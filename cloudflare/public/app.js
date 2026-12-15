@@ -130,12 +130,12 @@ const kpiCards = document.querySelectorAll('.kpi-card');
 
 function formatDateTime(isoString) {
   if (!isoString) return 'Nog geen contact';
-  return new Date(isoString).toLocaleString('nl-NL', {
-    day: '2-digit',
-    month: '2-digit',
-    year: 'numeric',
-    hour: '2-digit',
-    minute: '2-digit'
+  const date = new Date(isoString);
+  if (Number.isNaN(date.getTime())) return 'Onbekend tijdstip';
+  return date.toLocaleString('nl-NL', {
+    timeZone: 'Europe/Amsterdam',
+    day: '2-digit', month: '2-digit', year: 'numeric',
+    hour: '2-digit', minute: '2-digit'
   });
 }
 
