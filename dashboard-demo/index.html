@@ -120,8 +120,21 @@
         <button class="kpi-card kpi-offline" data-status-filter="offline" type="button">
           <span class="kpi-label">Lang geen signaal</span>
           <span class="kpi-value" id="kpi-offline">0</span>
-          <span class="kpi-hint">&gt; 24 uur geen update</span>
+          <span class="kpi-hint">&gt; 30 uur geen update</span>
         </button>
+      </section>
+
+      <section class="card" aria-label="Tracker health en waarschuwingen" style="margin:18px 0;padding:18px">
+        <h2>Tracker Health &amp; Meldingen</h2>
+        <p>Health meet het laatste netwerkcontact, onafhankelijk van de GPS-locatie.</p>
+        <div class="monitor-health-grid">
+          <div class="monitor-health"><strong id="health-active">0</strong><span>🟢 Actief</span></div>
+          <div class="monitor-health"><strong id="health-inactive">0</strong><span>🟠 Inactief (meer dan 30 uur)</span></div>
+          <div class="monitor-health"><strong id="health-unknown">0</strong><span>⚪ Onbekend</span></div>
+        </div>
+        <h3>Openstaande meldingen</h3>
+        <p style="font-size:0.85rem">Beweging vanaf 15 meter; projectzone verlaten of opnieuw betreden; lage batterij.</p>
+        <div id="monitor-alerts" aria-live="polite">Nog geen meldingen geladen.</div>
       </section>
 
       <!-- Filters -->
@@ -159,6 +172,14 @@
         </div>
         <button id="btn-reset" class="btn btn-ghost" type="button">Filters wissen</button>
       </section>
+
+      <style>
+        .monitor-health-grid { display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin:12px 0 20px; }
+        .monitor-health { display:flex;flex-direction:column;gap:4px;padding:14px;border:1px solid #d5dbe3;border-radius:10px; }
+        .monitor-health strong { font-size:1.55rem; }
+        .monitor-alert { display:flex;gap:12px;justify-content:space-between;align-items:center;padding:12px 4px;border-bottom:1px solid #e2e8f0; }
+        .monitor-alert small { display:block;color:#64748b;margin-top:3px; }
+      </style>
 
       <!-- Map + Detail Panel -->
       <section class="workspace-grid">
