@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { decodeRmPayload, parseTtnUplink } from '../src/payload.js';
-import { createSession, hasSession, safeEqual } from '../src/auth.js';
 
 function sample({ fix = true, reason = 2, motion = true, voltage = 3994 } = {}) {
   const b = new Uint8Array(18), view = new DataView(b.buffer);
@@ -48,14 +47,4 @@ test('TTN envelope validates identity and produces stable idempotency key', asyn
   await assert.rejects(parseTtnUplink(envelope(), 'different-app'), /applicatie/);
   const missing = envelope(); delete missing.end_device_ids.dev_eui;
   await assert.rejects(parseTtnUplink(missing, 'rm-project'), /DevEUI/);
-});
-test('cookie session is signed; modified tokens are rejected', async () => {
-  const secret = 'a'.repeat(48);
-  const session = await createSession(secret);
-  const makeRequest = token => new Request('https://rm.example/', { headers: { Cookie: `rm_session=${token}` } });
-  assert.equal(await hasSession(makeRequest(session), secret), true);
-  assert.equal(await hasSession(makeRequest(session.replace(/^./, 'X')), secret), false);
-  assert.equal(await hasSession(makeRequest(session), 'different'.repeat(6)), false);
-  assert.equal(await safeEqual('abc', 'abc'), true);
-  assert.equal(await safeEqual('abc', 'abd'), false);
 });

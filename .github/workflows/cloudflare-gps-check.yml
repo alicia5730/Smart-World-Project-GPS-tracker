@@ -1,16 +1,14 @@
-name: Cloudflare GPS Starter Tests
-
+name: Cloudflare GPS Full Dashboard CI
 on:
   push:
     branches: ["fix/gps-motion-ttn-pipeline"]
     paths:
-      - "cloudflare/**"
-      - ".github/workflows/cloudflare-gps-check.yml"
+      - 'cloudflare/**'
+      - '.github/workflows/cloudflare-gps-check.yml'
   pull_request:
     paths:
-      - "cloudflare/**"
-      - ".github/workflows/cloudflare-gps-check.yml"
-
+      - 'cloudflare/**'
+      - '.github/workflows/cloudflare-gps-check.yml'
 jobs:
   tests:
     runs-on: ubuntu-latest
@@ -19,11 +17,33 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: JavaScript payload and session tests
+      - name: Install Worker deps
+        run: cd cloudflare && npm install --no-audit --no-fund
+      - name: Payload, TOTP and session unit tests
         run: cd cloudflare && npm test
-      - name: SQLite migration/trigger tests
-        run: python3 cloudflare/tests/test_schema.py
-      - name: JavaScript syntax checks
+      - name: SQL migration + state trigger tests
+        run: |
+          python3 cloudflare/tests/test_schema.py
+          python3 cloudflare/tests/test_full_schema.py
+      - name: Syntax of Worker and original dashboard assets
         run: |
           node --check cloudflare/src/index.js
+          node --check cloudflare/src/cloud-db.js
+          node --check cloudflare/src/totp.js
           node --check cloudflare/public/app.js
+          node --check cloudflare/public/live-data.js
+      - name: Configure local-only test secrets
+        run: |
+          printf 'SESSION_SECRET="%s"\nTTN_WEBHOOK_PASSWORD="%s"\nBOOTSTRAP_TOKEN="%s"\n' \
+            'SSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSSS' \
+            'WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW' \
+            'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB' > cloudflare/.dev.vars
+      - name: Apply migrations in local D1
+        run: cd cloudflare && npx wrangler d1 migrations apply DB --local --config wrangler.e2e.toml
+      - name: Live HTTP E2E on local Cloudflare Worker + D1
+        run: |
+          cd cloudflare
+          npx wrangler dev --config wrangler.e2e.toml --port 8799 --ip 127.0.0.1 > /tmp/worker.log 2>&1 &
+          PID=$!
+          trap 'kill $PID 2>/dev/null || true' EXIT
+          node scripts/e2e-local.mjs http://127.0.0.1:8799 || { cat /tmp/worker.log; exit 1; }

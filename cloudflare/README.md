@@ -1,135 +1,145 @@
-# RM GPS Cloud — eerste Cloudflare Worker + D1 pilot
+# RM GPS Cloud — EXACT dashboard-demo migrated to Cloudflare Workers + D1
 
-**Status:** code en tests gereed; **nog NIET gehost of gekoppeld aan een Cloudflare-account**.
-Dit is een zelfstandige, beveiligde *pilot* naast het bestaande localhost-dashboard.
-De huidige Node.js-SQLite-website, projecten, gebruikers en lokale SQLite worden **niet** gewijzigd of overschreven.
+**Branch:** `fix/gps-motion-ttn-pipeline`. The original `dashboard-demo/` and Heltec binary protocol are not modified.
 
-## Architectuur
+## What the full cloud version adds
 
-Heltec Wireless Tracker V1.1 -> LoRaWAN gateway -> The Things Network (TTN)
--> **TTN JSON Webhook** -> **Cloudflare Worker** -> **Cloudflare D1**
--> **Online RM GPS-pilotdashboard**.
+- Exact original HTML/CSS/JavaScript/images and all traffic-material SVGs from `dashboard-demo/`.
+- Original phone-number and Authy/Google/Microsoft Authenticator (RFC 6238, SHA1, six digits) login.
+- Admin, employee (`user`) and viewer roles; user management, QR reset, audit log.
+- Original projects/geofences, materials + DevEUI registration, project assignments, Excel JSON import and CSV/Excel export.
+- TTN encrypted upstream JSON webhook with HTTP Basic auth, validated TTN Application ID, RM-GPS v2 FPort 2 payload.
+- Same D1 database for telemetry, projects, users, materials, assignment history. Duplicate TTN uplinks ignored.
+- Latest valid GPS position remains when motion uplink lacks GPS fix. Last battery voltage is raw, not fabricated percentage.
+- Original dashboard polls Cloudflare every **20 s**, and selected tracker history is loaded separately (up to 100 GPS readings), avoiding full history scans for 4,000 trackers.
+- Browser-local Web Serial tracker detection still requires Chrome/Edge permission and a local USB connection; cloud hosting cannot scan a remote laptop's USB by itself.
 
-- Werkt wanneer je laptop uitstaat, zodra TTN de uplink daadwerkelijk ontvangt.
-- `POST /api/ttn/uplink`: HTTP Basic Auth, uitsluitend een bekende TTN-application-ID, FPort 2, RM-GPS v1/v2 binary.
-- `GET /api/trackers`: beveiligde, paginagewijze live-status (100 per pagina, maximaal 200 per verzoek).
-- `GET /api/trackers/{DEV_EUI}/events`: laatste echte TTN-berichten.
-- `GET /api/health`: alleen minimale service-health, geen gegevens.
-- `login.html`: tijdelijke operatorlogin met een lang wachtwoord, 8-uurs HttpOnly cookie en login-pogingbeperking.
-- D1-tabellen `events` (historie), `tracker_state` (laatste status), `login_attempts`.
-- SQL-trigger: dubbele TTN-berichten tellen niet dubbel; een bericht zonder GPS-fix wist de laatste GPS-locatie nooit.
-- Batterij staat als **volt** op het scherm; geen onbetrouwbaar percentage.
-- De online kaart gebruikt Leaflet en OpenStreetMap-kaarttegels. GPS-locaties worden alleen via ingelogde API verstrekt; kaarttegelverzoeken onthullen wel het bekeken gebied aan de externe kaartprovider. Gebruik voor productie een contractueel geschikte tile-provider.
+## IMPORTANT: Original Cloudflare prototype still used a standalone operator-password page
 
-## Voorbereiding
+**New behavior**: `/` and `/index.html` serve the original RM dashboard with phone + 6-digit Authenticator. Old `/login.html` redirects to `/`. `DASHBOARD_PASSWORD` is no longer an authentication bypass. Do **not** disable 2FA.
 
-1. Maak een gratis Cloudflare-account: https://dash.cloudflare.com/ .
-2. Installeer op Windows **Node.js LTS** en Git als je die nog niet hebt.
-3. Haal de GitHub-branch `fix/gps-motion-ttn-pipeline` op. In PowerShell, vanaf de repository-root:
+## Step A: Update your working branch without losing local configuration
 
-   ```powershell
-   git fetch origin
-   git switch fix/gps-motion-ttn-pipeline
-   git pull --ff-only origin fix/gps-motion-ttn-pipeline
-   cd cloudflare
-   npm install
-   npx wrangler login
-   ```
+Before `git pull`, make a backup of locally configured `cloudflare/wrangler.toml`, `Hardware/data/gps_tracking.db*`, and local Arduino `keys.h`. The database is LOCAL and never committed.
 
-4. Maak een D1-database (de optie `--jurisdiction eu` is nuttig voor dataresidentie; controleer je eigen AVG-vereisten):
+Windows CMD from repository root:
 
-   ```powershell
-   npx wrangler d1 create rm-gps-cloud --binding DB --update-config --jurisdiction eu
-   ```
+```cmd
+ git switch fix/gps-motion-ttn-pipeline
+ git pull --ff-only origin fix/gps-motion-ttn-pipeline
+ cd cloudflare
+ npm.cmd install
+```
 
-   Wrangler voegt een `[[d1_databases]]`-sectie toe aan `wrangler.toml` met de echte database-UUID. **Controleer dat de binding exact `DB` heet.** Als Wrangler de config niet automatisch wijzigt, neem dan het getoonde D1-configblok handmatig over.
+In `wrangler.toml`, keep your personal values and ensure the D1 block points to the existing `rm-gps-cloud` (do **not** create a second database):
 
-5. Open `cloudflare/wrangler.toml` en vervang bij `[vars]` de tekst `REPLACE_WITH_TTN_APP_ID` door jouw **TTN Application ID** (niet de DevEUI, JoinEUI of AppKey).
-6. Maak de tabellen in de *online* D1-database:
+```toml
+[vars]
+TTN_APPLICATION_ID = "ACTUAL_APPLICATION_ID_FROM_TTN"
 
-   ```powershell
-   npm run db:remote
-   ```
+[[d1_databases]]
+binding = "DB"
+database_name = "rm-gps-cloud"
+database_id = "YOUR_EXISTING_DATABASE_UUID_FROM_WRANGLER_D1_LIST"
+```
 
-7. Deploy eerst de code naar Cloudflare:
+Warning: `rm-tracker-001` might be the *device ID* rather than the TTN Application ID. They are different.
 
-   ```powershell
-   npm run deploy
-   ```
+## Step B: Create original dashboard tables in your EXISTING D1
 
-   Cloudflare geeft een adres terug in de vorm `https://rm-gps-tracker.<jouw-subdomein>.workers.dev`.
-   Tot de secrets zijn ingesteld toont de Worker veilig HTTP 503; hij publiceert geen locatiegegevens.
+```cmd
+npx.cmd wrangler d1 migrations apply DB --remote
+npx.cmd wrangler d1 execute DB --remote --command "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name"
+```
 
-8. Configureer **drie VERSCHILLENDE sterke geheimen**, elk interactief via je terminal:
+`0001_init.sql` already exists; new migration `0002_dashboard_full.sql` adds the original projects, materials, users and audit tables. **No DROP / DELETE**.
 
-   ```powershell
-   npx wrangler secret put DASHBOARD_PASSWORD
-   npx wrangler secret put SESSION_SECRET
-   npx wrangler secret put TTN_WEBHOOK_PASSWORD
-   ```
+## Step C: Secrets
 
-   - `DASHBOARD_PASSWORD`: zelfgekozen unieke lange passphrase (minimaal 16 tekens). Alleen voor de operatorpilot.
-   - `SESSION_SECRET`: willekeurige waarde van minimaal 32 tekens. Je kunt op Windows een veilige willekeurige waarde maken met bijvoorbeeld
-     `py -c "import secrets; print(secrets.token_urlsafe(48))"`.
-   - `TTN_WEBHOOK_PASSWORD`: **andere** willekeurige waarde van minimaal 24 tekens; bewaar deze om in TTN in te stellen.
-   - Gebruik **nooit** je TTN AppKey als webhookwachtwoord of dashboardwachtwoord.
-   - Zet geheimen **nooit** in `wrangler.toml`, GitHub, screenshots, de chat of frontend-JavaScript.
+For the full original dashboard only the following secrets are REQUIRED:
 
-9. Open je `workers.dev`-adres. De login staat op `/login.html`. Log in met `DASHBOARD_PASSWORD`. De tabel blijft leeg totdat een TTN-uplink echt aankomt.
+```cmd
+npx.cmd wrangler secret put SESSION_SECRET
+npx.cmd wrangler secret put TTN_WEBHOOK_PASSWORD
+```
 
-## TTN-webhook instellen
+They must be different long random values (>=32 and >=24 characters). You may leave the old `DASHBOARD_PASSWORD` secret but it is no longer used for login. The TTN webhook user is exactly `ttn-ingest`.
 
-In **The Things Stack Console -> Applications -> jouw applicatie -> Integrations -> Webhooks -> Add webhook -> Custom webhook**:
+For INITIAL admin onboarding OR migration of the existing Authy accounts, ALSO create:
 
-| TTN-veld | Waarde |
+```cmd
+npx.cmd wrangler secret put BOOTSTRAP_TOKEN
+```
+
+Give it a third strong random value, >=32 characters. This token is **single-use**: all `/api/bootstrap/*` writes are blocked as soon as the first user exists.
+
+## Step D: Preserve existing admin + employee Authy accounts (recommended)
+
+**If you already use local `dashboard-demo/` with Authy/TOTP and wish to keep the very same Authenticator codes**, migrate the existing local SQLite *before* creating a new admin online.
+
+From `cloudflare/`, CMD:
+
+```cmd
+set RM_BOOTSTRAP_TOKEN=PASTE_THE_SAME_BOOTSTRAP_TOKEN_LOCALLY
+node scripts/migrate-local-to-cloud.mjs https://YOUR_WORKER.workers.dev ..\Hardware\data\gps_tracking.db
+set RM_BOOTSTRAP_TOKEN=
+```
+
+This sends projects, materials, project assignments, historical events and existing user TOTP secrets over **HTTPS** to the Worker. It never writes an export file or logs secrets and does **not** remove local records. The user import is LAST to close the bootstrap endpoint. Inspect counts before running. Stop immediately if a validation error appears; do not retry by creating a new admin over imported users. Token is only accepted before any users exist.
+
+If you do **not** have an existing database or valid admin, instead visit `/setup.html`, enter your BOOTSTRAP_TOKEN, own telephone number and name, scan the one-time Authenticator QR and keep the activation code. After setup, log in on `/` using your phone, activation code and 6-digit Authenticator code. This creates a *new* Authy enrollment rather than importing a local one.
+
+Once an admin can log in, immediately REMOVE the bootstrap token:
+
+```cmd
+npx.cmd wrangler secret delete BOOTSTRAP_TOKEN
+```
+
+**Employee invitation**: admin creates users in the original Admin tab. Cloudflare returns an **activation code valid for 24 hours**. Admin shares it privately. On first login the employee enters the code to see their QR, scans it and logs in. Simply knowing a phone number can NEVER reveal its TOTP secret. Resetting QR invalidates the old TOTP and generates a new activation code.
+
+## Step E: Deploy
+
+```cmd
+npx.cmd wrangler deploy
+```
+
+After deploy, check your exact public URL from Wrangler, e.g. `https://rm-gps-tracker.rm-tracking.workers.dev/`.
+
+## Step F: TTN integration
+
+The Things Stack Console -> Applications -> your actual application -> Integrations -> Webhooks -> Add webhook -> Custom webhook:
+
+| Field | Value |
 |---|---|
 | Webhook ID | `rm-gps-cloud` |
-| Webhook format | JSON |
-| Base URL | `https://rm-gps-tracker.<jouw-subdomein>.workers.dev` |
-| Enabled event types | **Uplink message** aan; overige uit |
+| Format | JSON |
+| Base URL | `https://YOUR_WORKER.workers.dev` |
 | Uplink message path | `/api/ttn/uplink` |
-| Request authentication | **Aan** |
+| Enable | Uplink message (other messages off) |
+| Request authentication | Enabled |
 | Username | `ttn-ingest` |
-| Password | Exact dezelfde waarde als `TTN_WEBHOOK_PASSWORD` in Cloudflare |
+| Password | Exact `TTN_WEBHOOK_PASSWORD` from Cloudflare |
 
-**Let op:** als TTN alleen een enkele 'Base URL' zonder afzonderlijk uplinkpad aanbiedt, gebruik dan direct de volledige URL `https://...workers.dev/api/ttn/uplink` en laat het extra uplinkpad leeg. De Worker accepteert beide slash-varianten.
+**Do NOT send TTN AppKey to Cloudflare.** Device AppKey is needed only for Heltec OTAA activation. Rotate the key that was exposed in older serial/Git logs. The Worker decodes `frm_payload` bytes locally; no TTN payload formatter required.
 
-Je hoeft in TTN **geen Payload Formatter** te installeren; de Worker decodeert de 14-byte (v1) en 18-byte (v2) payload zelf. De verwerking is ingesteld op FPort 2. TTN krijgt alleen bruikbare data als de Heltec echt `joined` is en een uplink heeft verstuurd. `joined` op de Heltec bewijst op zichzelf nog geen ontvangst.
+## Step G: Proof (real TTN vs synthetic test)
 
-**Belangrijke beveiligingsactie:** in een eerdere seriële log en openbare Git-geschiedenis is een TTN AppKey zichtbaar geworden. Roteer de AppKey in TTN, update de lokale, niet-gecommitte `keys.h`, en upload de firmware opnieuw. Deel de nieuwe sleutel niet.
+1. In TTN Live Data verify a fresh **Forward uplink data message**, not just join-accept.
+2. In your Heltec Serial Monitor confirm `joined` then `TTN VERZENDAANVRAAG`.
+3. Check D1 remotely:
 
-## Testen
-
-Na het koppelen van TTN en Cloudflare:
-
-1. Start de Heltec met de juiste LoRa-antenne; wacht op `joined` in de Serial Monitor.
-2. Beweeg de tracker en kijk of `TTN VERZENDAANVRAAG` verschijnt.
-3. Controleer in **TTN Live Data** dat er echt een **uplink** aankomt.
-4. Open je Cloudflare dashboard na login: de tracker verschijnt in de tabel. Zonder GPS-fix verschijnt hij **niet op de kaart**; de bewegingsmelding wordt wel opgeslagen.
-5. Sluit je laptop volledig af: nieuwe ontvangen TTN-webhooks worden nog steeds in Cloudflare D1 opgeslagen. Log later vanaf een andere computer in om de records te zien.
-6. Problemen? `npx wrangler tail rm-gps-tracker` toont Worker-fouten, zonder dat de code TTN-geheimen print.
-
-**Lokaal testen:** kopieer `.dev.vars.example` naar `.dev.vars`, vul drie *testgeheimen* in, geef in `wrangler.toml` een geldige TTN Application ID op, en gebruik:
-
-```powershell
-npm run db:local
-npm run dev
-npm test
+```cmd
+npx.cmd wrangler d1 execute DB --remote --command "SELECT COUNT(*) AS aantal FROM events"
+npx.cmd wrangler d1 execute DB --remote --command "SELECT device_id,received_at,event_type,battery_v,gps_valid FROM events ORDER BY id DESC LIMIT 5"
 ```
 
-Tests onafhankelijk van Wrangler:
+4. The original dashboard lists all registered materials and actual TTN DevEUIs, including motion events without fix; only valid GPS coordinates appear on map. Check project assignment/geofence.
+5. Close the dashboard/browser/computer; the TTN HTTP webhook still writes to D1 when TTN receives the radio packet.
 
-```powershell
-npm test
-py tests/test_schema.py
-```
+**Synthetic local test** (does NOT prove live Heltec/TTN radio reception): GitHub CI starts a local Worker, imports D1 schema, registers a test admin with QR/TOTP, sends a fake TTN v2 JSON webhook, tests idempotence, project registration, viewer-role permissions, retained GPS after no-fix motion.
 
-## Capaciteit en volgende stap
+## Production and handover notes
 
-4.000 trackers x 2 uplinks per dag = **8.000 TTN-webhooks per dag**; de Worker gebruikt voor iedere geldige webhook typisch één insert, plus de SQLite-trigger voor live-status. De website leest maximaal 100 trackers per pagina en haalt iedere 20 seconden nieuwe status op. Dat is een eerste schaalbare basis, **geen prestatiegarantie** of productiecapaciteitstest voor 4.000 apparaten.
+Cloudflare D1/Workers and TTN are independent of localhost. The application is still a pilot; before 3,000-4,000 trackers in production add: project/company isolation, SSO or phishing-resistant MFA, encryption-at-application-layer for TOTP secrets, load testing, SQL pagination, data retention and R2 archives, offline telemetry/retry monitoring, D1 backup/restore, EU GDPR/employee privacy governance, approved OSM/PDOK map and geocoding service quotas, and full LoRaWAN airtime/gateway capacity planning. Public TTN Community network has its own airtime limitations.
 
-Voor productie moeten de volgende aspecten nog worden toegevoegd: aparte gebruikers en organisaties met rechten per tracker, SSO/MFA, migratie van de bestaande projecten en materiaalregistraties uit lokale SQLite, bewaartermijnen/archivering (bv. R2), AVG/privacy-informatie, back-up/herstel, audit logging, monitoring, LoRaWAN-dekking en limieten, en load tests.
-
-**Belangrijk:** het huidige Node.js-dashboard (`dashboard-demo/`) gebruikt eigen SQLite-authenticatie en projecten; de Cloudflare-pilot is een **nieuwe, minimale frontend**, niet een volledige 1-op-1 migratie. Bij overstap: eerst verifiëren welke huidige gegevens moeten worden overgenomen en backups maken.
-
-Documentatie: https://developers.cloudflare.com/workers/static-assets/ · https://developers.cloudflare.com/d1/get-started/ · https://www.thethingsindustries.com/docs/integrations/webhooks/creating-webhooks/
+The existing localhost database is not erased, and the original Node app can remain running in parallel if desired.
