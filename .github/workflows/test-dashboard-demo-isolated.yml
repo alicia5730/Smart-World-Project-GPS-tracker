@@ -1,0 +1,37 @@
+name: Dashboard demo isolated smoke test
+on:
+  push:
+    branches:
+      - test/dashboard-demo-main-check-20261216
+    paths:
+      - '.github/workflows/test-dashboard-demo-isolated.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dashboard-demo:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout the exact main snapshot on the isolated test branch
+        uses: actions/checkout@v4
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: dashboard-demo/package-lock.json
+      - name: Install dashboard dependencies without changing package-lock
+        run: npm ci --prefix dashboard-demo --no-audit --no-fund
+      - name: Syntax-check dashboard server and browser scripts
+        run: |
+          node --check dashboard-demo/server.js
+          node --check dashboard-demo/app.js
+          node --check dashboard-demo/live-data.js
+          node --check dashboard-demo/db.js
+          node --check dashboard-demo/add-admin.js
+          node --check dashboard-demo/tracker-usb.js
+          node --check dashboard-demo/migrate-legacy-db.js
+      - name: Run isolated integration, authentication, USB and HTTP smoke tests
+        run: node --test dashboard-demo/test-integration.js dashboard-demo/test-admin-cli.js dashboard-demo/test-tracker-usb.js dashboard-demo/test-server.js
