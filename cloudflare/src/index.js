@@ -3,6 +3,7 @@
 // are exact originals copied from dashboard-demo/ (only live-data.js is cloud-adapted).
 import { parseTtnUplink } from './payload.js';
 import { recordPositionChange } from './tracker-movement.js';
+import { queueScreen } from './screen-downlink.js';
 import { safeEqual, randomBase32, randomToken, sha256, verifyTotp, makeSession,
   readSession, sessionCookie, clearCookie, normalizePhone, isDutchPhone, provisioning } from './totp.js';
 import * as store from './cloud-db.js';
@@ -195,6 +196,25 @@ async function route(request,env){
     if(path==='/api/data'&&method==='GET')return json(await store.allData(env.DB));
     if(path==='/api/trackers'&&method==='GET')return json(await store.snapshot(env.DB));
     if(path==='/api/trackers/unregistered'&&method==='GET')return writer?json({ok:true,trackers:await store.unregistered(env.DB)}):problem('Alleen medewerkers en beheerders.',403);
+    // TTN Class A: per device een 2-byte schermcommando in wachtrij zetten.
+    const screen=path.match(/^\/api\/trackers\/([A-Fa-f0-9]{16})\/screen$/);
+    if(screen && method==='POST'){
+      if(!writer)return problem('Alleen medewerkers en beheerders.',403);
+      const body=await readJson(request,512);
+      if(typeof body.enabled!=='boolean')return problem('enabled moet true of false zijn.');
+      const eui=screen[1].toUpperCase();
+      const tracked=await env.DB.prepare('SELECT device_id FROM tracker_state WHERE dev_eui=?').bind(eui).first();
+      if(!tracked?.device_id)return problem('TTN device ID onbekend: eerst een uplink ontvangen.',409);
+      if(!env.TTN_DOWNLINK_API_KEY)return problem('TTN downlink API-key is nog niet ingesteld.',503);
+      try {
+        const result=await queueScreen(env,tracked.device_id,body.enabled);
+        await audit(env,user,'SCREEN_REQUEST',eui+': '+(body.enabled?'30 seconden tonen':'uitschakelen'));
+        return json({ok:true,...result},202);
+      } catch(error) {
+        console.error('TTN downlink geweigerd:',error?.message?.startsWith('TTN API HTTP')?error.message:'verbindingsfout');
+        return problem('TTN accepteerde het schermverzoek niet. Controleer API-rechten en regio.',502);
+      }
+    }
     const gps=path.match(/^\/api\/trackers\/([A-Fa-f0-9]{16})\/events$/);
     if(gps&&method==='GET'){
       const r=await env.DB.prepare(`SELECT received_at AS receivedAt,gps_time AS gpsTime,gps_valid AS gpsValid,latitude,longitude,event_type AS eventType,
