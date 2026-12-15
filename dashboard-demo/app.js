@@ -8,7 +8,7 @@ const STATUS_META = {
 const PAGE_SIZE = 50;
 let PROJECTS = {};
 let trackers = [];
-let selectedId = 'RM-TRK-0002'; // Start met Bord J16_1 (Project Zeewolde -> Haarlem)
+let selectedId = null;
 
 function haversineKm(lat1, lon1, lat2, lon2) {
   const toRad = (deg) => (deg * Math.PI) / 180;
@@ -22,11 +22,29 @@ function haversineKm(lat1, lon1, lat2, lon2) {
 }
 
 function evaluateTrackerStatus(tracker, referenceNowMs = Date.now()) {
-  const proj = PROJECTS[tracker.project];
+  const proj = tracker.project ? PROJECTS[tracker.project] : null;
+  const hasGps =
+    tracker.lat != null &&
+    tracker.lon != null &&
+    Number.isFinite(Number(tracker.lat)) &&
+    Number.isFinite(Number(tracker.lon));
+
+  tracker.hasGps = hasGps;
+  if (!hasGps) {
+    tracker.locatieNaam = 'Locatie onbekend';
+    tracker.afstandKm = null;
+  }
+
+  if (!tracker.laatstBijgewerkt) {
+    tracker.status = 'offline';
+    tracker.melding = 'Nog geen TTN-contact ontvangen (Locatie onbekend).';
+    return tracker;
+  }
+
   const hoursOffline = (referenceNowMs - new Date(tracker.laatstBijgewerkt).getTime()) / 3600000;
 
-  if (proj) {
-    const distKm = haversineKm(proj.lat, proj.lon, tracker.lat, tracker.lon);
+  if (proj && hasGps) {
+    const distKm = haversineKm(proj.lat, proj.lon, Number(tracker.lat), Number(tracker.lon));
     tracker.afstandKm = distKm;
     if (distKm > proj.radiusKm) {
       tracker.status = 'moved';
@@ -41,14 +59,20 @@ function evaluateTrackerStatus(tracker, referenceNowMs = Date.now()) {
     return tracker;
   }
 
-  if (tracker.batterijPct < 20) {
+  if (tracker.batterijPct != null && tracker.batterijPct < 20) {
     tracker.status = 'low_battery';
     tracker.melding = `Batterij bijna leeg (${tracker.batterijPct}%). Plan vervanging/opladen in tijdens volgende onderhoudsrit.`;
     return tracker;
   }
 
   tracker.status = 'ok';
-  tracker.melding = `Binnen projectzone ${tracker.project} (afstand ${(tracker.afstandKm || 0).toFixed(1)} km).`;
+  if (!hasGps) {
+    tracker.melding = 'TTN-contact actief, nog geen geldige GPS-fix (Locatie onbekend).';
+  } else if (proj) {
+    tracker.melding = `Binnen projectzone ${tracker.project} (afstand ${(tracker.afstandKm || 0).toFixed(1)} km).`;
+  } else {
+    tracker.melding = 'Niet toegewezen aan een project.';
+  }
   return tracker;
 }
 
@@ -104,6 +128,7 @@ const pageInfo = document.getElementById('page-info');
 const kpiCards = document.querySelectorAll('.kpi-card');
 
 function formatDateTime(isoString) {
+  if (!isoString) return 'Nog geen contact';
   return new Date(isoString).toLocaleString('nl-NL', {
     day: '2-digit',
     month: '2-digit',
@@ -114,6 +139,7 @@ function formatDateTime(isoString) {
 }
 
 function formatHoursAgo(isoString) {
+  if (!isoString) return 'Wacht op eerste uplink';
   const diffMs = Date.now() - new Date(isoString).getTime();
   const hours = Math.max(0, Math.round(diffMs / 3600000));
   if (hours < 1) return 'Zojuist';
@@ -215,21 +241,43 @@ function renderProjectSummary() {
     else if (t.status === 'offline') s.offline++;
   }
 
-  projectSummaryBody.innerHTML = Object.entries(stats)
+  const entries = Object.entries(stats);
+  if (entries.length === 0) {
+    projectSummaryBody.innerHTML =
+      '<tr><td colspan="8" style="text-align:center;color:#64748b;">Nog geen projecten of trackers geladen.</td></tr>';
+    return;
+  }
+
+  projectSummaryBody.innerHTML = entries
     .map(([proj, s]) => {
-      const radius = PROJECTS[proj].radiusKm;
+      const pMeta = PROJECTS[proj];
+      const radius = pMeta.radiusKm;
+      const statusBadge =
+        pMeta.status === 'Afgerond'
+          ? '<span class="badge badge-offline">Afgerond</span>'
+          : '<span class="badge badge-ok">Actief</span>';
       const pill = (count, statusKey, badgeClass) => {
         if (count === 0) return '<span class="summary-pill summary-pill-zero">0</span>';
         return `<button class="summary-pill ${badgeClass}" data-proj="${proj}" data-stat="${statusKey}" type="button">${count}</button>`;
       };
       return `
         <tr>
-          <td><strong>${proj}</strong></td>
-          <td>${radius.toFixed(1)} km</td>
+          <td><code>${pMeta.projectNumber || '-'}</code></td>
+          <td><strong>${proj}</strong> ${statusBadge}</td>
+          <td>${pMeta.plaats || proj} · ${radius.toFixed(1)} km</td>
           <td>${s.total.toLocaleString('nl-NL')}</td>
           <td>${pill(s.moved, 'moved', 'badge-moved')}</td>
           <td>${pill(s.low_battery, 'low_battery', 'badge-low_battery')}</td>
           <td>${pill(s.offline, 'offline', 'badge-offline')}</td>
+          <td>
+            ${
+              currentUser && currentUser.role === 'viewer'
+                ? '<span class="coords">Alleen lezen</span>'
+                : `<button class="btn btn-ghost btn-sm btn-manage-proj" data-manage-proj="${proj}" type="button">
+                     Beheren
+                   </button>`
+            }
+          </td>
         </tr>
       `;
     })
@@ -247,6 +295,10 @@ function renderProjectSummary() {
       const proj = PROJECTS[state.project];
       if (proj) map.setView([proj.lat, proj.lon], 11, { animate: true });
     });
+  });
+
+  projectSummaryBody.querySelectorAll('button[data-manage-proj]').forEach((btn) => {
+    btn.addEventListener('click', () => openProjectManageModal(btn.dataset.manageProj));
   });
 }
 
@@ -291,14 +343,14 @@ function precacheIconsAsPng() {
 }
 
 function getMaterialIconUrl(tracker) {
-  const mat = (tracker.materiaal || '').toUpperCase();
+  const mat = `${tracker.materiaal || ''} ${tracker.bordcode || ''}`.toUpperCase();
   if (mat.includes('J16')) return 'assets/icons/J16.svg';
   if (mat.includes('A01-50')) return 'assets/icons/A01-50s.svg';
   if (mat.includes('A01') || mat.includes('030')) return 'assets/icons/a01%20030.svg';
   if (mat.includes('F05') || mat.includes('F01')) return 'assets/icons/F01.svg';
-  if (mat.includes('ZUIL')) return 'assets/icons/Verkeerszuil.svg';
-  if (tracker.type === 'Hek') return 'assets/icons/Afzethek.svg';
-  if (tracker.type === 'Baken') return 'assets/icons/Verkeersbaken.svg';
+  if (mat.includes('ZUIL') || tracker.type === 'Verkeerszuil') return 'assets/icons/Verkeerszuil.svg';
+  if (tracker.type === 'Hek' || tracker.type === 'Afzethek') return 'assets/icons/Afzethek.svg';
+  if (tracker.type === 'Baken' || tracker.type === 'Verkeersbaken') return 'assets/icons/Verkeersbaken.svg';
   return 'assets/icons/J16.svg';
 }
 
@@ -326,6 +378,7 @@ function renderMap(list) {
   const markers = [];
 
   for (const t of list) {
+    if (!t.hasGps) continue;
     const isSelected = t.id === selectedId;
     const marker = L.marker([t.lat, t.lon], {
       icon: createMaterialDivIcon(t, isSelected)
@@ -333,12 +386,13 @@ function renderMap(list) {
 
     marker.on('click', () => {
       const meta = STATUS_META[t.status] || STATUS_META.ok;
+      const batLabel = t.batterijPct != null ? `${t.batterijPct}% (~${estimateBatteryDays(t.batterijPct)} dgn)` : 'Onbekend';
       marker
         .bindPopup(
-          `<strong>${t.materiaal}</strong> — ${t.project}<br/>
-          <small>${t.locatieNaam}</small><br/>
+          `<strong>${t.materiaal}</strong> — ${t.project || 'Niet toegewezen'}<br/>
+          <small>${t.locatieNaam || 'Locatie onbekend'}</small><br/>
           Status: <strong>${meta.label}</strong><br/>
-          Batterij: ${t.batterijPct}% (~${estimateBatteryDays(t.batterijPct)} dgn)`
+          Batterij: ${batLabel}`
         )
         .openPopup();
       selectedId = t.id;
@@ -385,12 +439,16 @@ function renderDetail() {
   const item = trackers.find((t) => t.id === selectedId);
   if (!item) {
     detailContent.className = 'detail-empty';
-    detailContent.innerHTML = '<p>Selecteer een materiaal op de kaart of in de tabel.</p>';
+    detailContent.innerHTML =
+      trackers.length === 0
+        ? '<p>Nog geen trackerdata geladen. Gebruik <strong>Laad Excel (.xlsx)</strong> om echte gegevens in te laden.</p>'
+        : '<p>Selecteer een materiaal op de kaart of in de tabel.</p>';
     return;
   }
 
   const meta = STATUS_META[item.status] || STATUS_META.ok;
-  const estDays = estimateBatteryDays(item.batterijPct);
+  const hasBat = item.batterijPct != null;
+  const estDays = hasBat ? estimateBatteryDays(item.batterijPct) : null;
   const historyHtml = (item.history || [])
     .slice()
     .reverse()
@@ -403,6 +461,16 @@ function renderDetail() {
     )
     .join('');
 
+  const assignHtml = (item.assignments || [])
+    .map(
+      (a) => `
+      <li>
+        <span>${a.projectName} (${a.projectNumber || '-'}) — ${a.note || 'Koppeling'}</span>
+        <span class="history-time">${formatDateTime(a.assignedAt)}</span>
+      </li>`
+    )
+    .join('');
+
   detailContent.className = 'detail-body';
   detailContent.innerHTML = `
     <div class="detail-title-row">
@@ -410,7 +478,7 @@ function renderDetail() {
         <img src="${getMaterialIconUrl(item)}" alt="${item.type}" class="detail-icon" />
         <div>
           <h3 class="detail-title">${item.materiaal}</h3>
-          <div class="detail-sub">${item.type} · ${item.project}</div>
+          <div class="detail-sub">${item.type} · ${item.project || 'Niet toegewezen'}</div>
         </div>
       </div>
       <span class="badge badge-${item.status}">${meta.label}</span>
@@ -422,42 +490,50 @@ function renderDetail() {
 
     <div class="detail-grid">
       <div class="detail-item">
-        <div class="detail-item-label">Tracker ID</div>
-        <div class="detail-item-value">${item.id}</div>
+        <div class="detail-item-label">Materiaal-ID / DevEUI</div>
+        <div class="detail-item-value">${item.id}<br/><small style="color:#64748b;">${item.devEui || '-'}</small></div>
       </div>
       <div class="detail-item">
         <div class="detail-item-label">Afstand tot project</div>
-        <div class="detail-item-value">${(item.afstandKm || 0).toFixed(1)} km</div>
+        <div class="detail-item-value">${item.afstandKm != null ? `${item.afstandKm.toFixed(1)} km` : '-'}</div>
       </div>
       <div class="detail-item">
-        <div class="detail-item-label">Laatste locatie</div>
-        <div class="detail-item-value">${item.locatieNaam}</div>
+        <div class="detail-item-label">Laatste GPS-locatie</div>
+        <div class="detail-item-value">${
+          item.hasGps ? `${item.locatieNaam}<br/><small style="color:#64748b;">${Number(item.lat).toFixed(5)}, ${Number(item.lon).toFixed(5)}</small>` : 'Locatie onbekend'
+        }</div>
       </div>
       <div class="detail-item">
-        <div class="detail-item-label">Laatst bijgewerkt</div>
+        <div class="detail-item-label">Laatste TTN-contact</div>
         <div class="detail-item-value">${formatDateTime(item.laatstBijgewerkt)}</div>
       </div>
       <div class="detail-item">
         <div class="detail-item-label">Batterij &amp; restduur</div>
-        <div class="detail-item-value">${item.batterijPct}% (~${estDays} dagen)</div>
+        <div class="detail-item-value">${hasBat ? `${item.batterijPct}% (~${estDays} dagen)` : 'Onbekend'}</div>
       </div>
       <div class="detail-item">
         <div class="detail-item-label">Spanning</div>
-        <div class="detail-item-value">${item.batterijSpanning.toFixed(2)} V</div>
+        <div class="detail-item-value">${item.batterijSpanning != null ? `${Number(item.batterijSpanning).toFixed(2)} V` : '-'}</div>
       </div>
     </div>
 
     <div class="history-section">
-      <div class="history-title">Recente verplaatsingshistorie (broodkruimelspoor)</div>
-      <ul class="history-list">${historyHtml}</ul>
+      <div class="history-title">Recente verplaatsingshistorie</div>
+      <ul class="history-list">${historyHtml || '<li><span>Nog geen GPS-historie</span></li>'}</ul>
     </div>
 
-    <button id="btn-focus-map" class="btn btn-secondary" type="button">
-      📍 Centreer kaart op dit materiaal &amp; spoor
+    <div class="history-section">
+      <div class="history-title">Project- &amp; koppelgeschiedenis</div>
+      <ul class="history-list">${assignHtml || '<li><span>Nog geen projectkoppelingen</span></li>'}</ul>
+    </div>
+
+    <button id="btn-focus-map" class="btn btn-secondary" type="button" ${item.hasGps ? '' : 'disabled'}>
+      Centreer kaart op dit materiaal &amp; spoor
     </button>
   `;
 
   document.getElementById('btn-focus-map').addEventListener('click', () => {
+    if (!item.hasGps) return;
     map.setView([item.lat, item.lon], 13, { animate: true });
     renderHistoryOnMap();
   });
@@ -483,30 +559,35 @@ function renderTablePage(list) {
   tableBody.innerHTML = pageItems
     .map((t) => {
       const meta = STATUS_META[t.status] || STATUS_META.ok;
-      const batColor = getBatteryColor(t.batterijPct);
+      const hasBat = t.batterijPct != null;
+      const batColor = hasBat ? getBatteryColor(t.batterijPct) : '#94a3b8';
       const selectedClass = t.id === selectedId ? 'selected' : '';
       return `
         <tr data-id="${t.id}" class="${selectedClass}">
           <td><strong>${t.materiaal}</strong></td>
           <td>${t.type}</td>
-          <td>${t.project}</td>
-          <td><code>${t.id}</code></td>
+          <td>${t.project || '<span class="coords">Niet toegewezen</span>'}</td>
+          <td><code>${t.id}</code><div class="coords">${t.devEui || ''}</div></td>
           <td>
-            ${t.locatieNaam}
-            <div class="coords">${t.lat.toFixed(4)}, ${t.lon.toFixed(4)}</div>
+            ${t.hasGps ? t.locatieNaam : 'Locatie onbekend'}
+            <div class="coords">${t.hasGps ? `${Number(t.lat).toFixed(4)}, ${Number(t.lon).toFixed(4)}` : 'Geen GPS-fix'}</div>
           </td>
           <td>
             ${formatDateTime(t.laatstBijgewerkt)}
             <div class="coords">${formatHoursAgo(t.laatstBijgewerkt)}</div>
           </td>
           <td>
-            <div class="battery-wrap">
-              <div class="battery-bar">
-                <div class="battery-fill" style="width:${t.batterijPct}%;background:${batColor};"></div>
-              </div>
-              <span>${t.batterijPct}%</span>
-            </div>
-            <div class="coords">~${estimateBatteryDays(t.batterijPct)} dgn</div>
+            ${
+              hasBat
+                ? `<div class="battery-wrap">
+                    <div class="battery-bar">
+                      <div class="battery-fill" style="width:${t.batterijPct}%;background:${batColor};"></div>
+                    </div>
+                    <span>${t.batterijPct}%</span>
+                  </div>
+                  <div class="coords">~${estimateBatteryDays(t.batterijPct)} dgn</div>`
+                : '<span class="coords">Onbekend</span>'
+            }
           </td>
           <td><span class="badge badge-${t.status}">${meta.label}</span></td>
         </tr>
@@ -521,7 +602,7 @@ function renderTablePage(list) {
       renderHistoryOnMap();
       renderTablePage(list);
       const item = trackers.find((t) => t.id === selectedId);
-      if (item) {
+      if (item && item.hasGps) {
         map.setView([item.lat, item.lon], 13, { animate: true });
       }
     });
@@ -570,17 +651,17 @@ function exportToCsv() {
       [
         t.materiaal,
         t.type,
-        t.project,
+        t.project || 'Niet toegewezen',
         t.id,
         t.devEui,
-        t.locatieNaam,
-        Number.isFinite(t.lat) ? t.lat.toFixed(6).replace('.', ',') : '',
-        Number.isFinite(t.lon) ? t.lon.toFixed(6).replace('.', ',') : '',
-        Number.isFinite(t.afstandKm) ? t.afstandKm.toFixed(2).replace('.', ',') : '',
+        t.hasGps ? (t.locatieNaam || 'Locatie onbekend') : 'Locatie onbekend',
+        t.hasGps && t.lat != null && Number.isFinite(Number(t.lat)) ? Number(t.lat).toFixed(6).replace('.', ',') : '',
+        t.hasGps && t.lon != null && Number.isFinite(Number(t.lon)) ? Number(t.lon).toFixed(6).replace('.', ',') : '',
+        t.afstandKm != null && Number.isFinite(Number(t.afstandKm)) ? Number(t.afstandKm).toFixed(2).replace('.', ',') : '',
         formatDateTime(t.laatstBijgewerkt),
-        Number.isFinite(t.batterijPct) ? t.batterijPct : '',
-        Number.isFinite(t.batterijPct) ? estimateBatteryDays(t.batterijPct) : '',
-        Number.isFinite(t.batterijSpanning) ? t.batterijSpanning.toFixed(2).replace('.', ',') : '',
+        t.batterijPct != null && Number.isFinite(Number(t.batterijPct)) ? Number(t.batterijPct) : '',
+        t.batterijPct != null && Number.isFinite(Number(t.batterijPct)) ? estimateBatteryDays(Number(t.batterijPct)) : '',
+        t.batterijSpanning != null && Number.isFinite(Number(t.batterijSpanning)) ? Number(t.batterijSpanning).toFixed(2).replace('.', ',') : '',
         (STATUS_META[t.status] || STATUS_META.ok).label,
         t.melding
       ]
@@ -698,16 +779,36 @@ function parseHistory(rawJson, row) {
   ];
 }
 
-async function loadWorkbookFromArrayBuffer(buffer, sourceLabel) {
+async function applyDataset(loadedProjects, loadedTrackers) {
+  PROJECTS = loadedProjects || {};
+  const nowMs = Date.now();
+  trackers = (loadedTrackers || []).map((t) => evaluateTrackerStatus({ ...t }, nowMs));
+
+  if (!trackers.some((t) => t.id === selectedId)) {
+    selectedId = trackers.length > 0 ? trackers[0].id : null;
+  }
+
+  state.page = 1;
+  populateOptions();
+  await precacheIconsAsPng();
+  renderAll();
+  const subtitleEl = document.getElementById('header-subtitle');
+  if (subtitleEl) {
+    subtitleEl.textContent = `Live locaties van ${trackers.length.toLocaleString('nl-NL')} trackers`;
+  }
+  dataBanner.classList.add('hidden');
+}
+
+async function loadWorkbookFromArrayBuffer(buffer) {
   const wb = XLSX.read(buffer, { type: 'array' });
+  const parsedProjects = {};
 
   const projectsSheet = wb.Sheets['Projecten'];
   if (projectsSheet) {
     const projectRows = XLSX.utils.sheet_to_json(projectsSheet);
-    PROJECTS = {};
     projectRows.forEach((p) => {
       if (!p.project) return;
-      PROJECTS[p.project] = {
+      parsedProjects[p.project] = {
         plaats: p.plaats || p.project,
         lat: Number(p.lat),
         lon: Number(p.lon),
@@ -720,7 +821,7 @@ async function loadWorkbookFromArrayBuffer(buffer, sourceLabel) {
   const rawTrackers = XLSX.utils.sheet_to_json(wb.Sheets[trackersSheetName]);
   const nowMs = Date.now();
 
-  trackers = rawTrackers.map((r, idx) => {
+  const parsedTrackers = rawTrackers.map((r, idx) => {
     const item = {
       id: String(r.id || `RM-TRK-${String(idx + 1).padStart(4, '0')}`),
       devEui: String(r.devEui || ''),
@@ -735,22 +836,21 @@ async function loadWorkbookFromArrayBuffer(buffer, sourceLabel) {
       batterijSpanning: Number(r.batterijSpanning ?? 3.6)
     };
     item.history = parseHistory(r.historyJson, item);
-    return evaluateTrackerStatus(item, nowMs);
+    return item;
   });
 
-  if (!trackers.some((t) => t.id === selectedId) && trackers.length > 0) {
-    selectedId = trackers[0].id;
+  // Sla op in SQLite database
+  const saveRes = await fetch('/api/import', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ projects: parsedProjects, trackers: parsedTrackers })
+  });
+  if (!saveRes.ok) {
+    const err = await saveRes.json().catch(() => ({}));
+    throw new Error(err.error || `HTTP ${saveRes.status}`);
   }
 
-  state.page = 1;
-  populateOptions();
-  await precacheIconsAsPng();
-  renderAll();
-  const subtitleEl = document.getElementById('header-subtitle');
-  if (subtitleEl) {
-    subtitleEl.textContent = `Live locaties van ${trackers.length.toLocaleString('nl-NL')} trackers`;
-  }
-  dataBanner.classList.add('hidden');
+  await applyDataset(parsedProjects, parsedTrackers);
 }
 
 document.getElementById('btn-import').addEventListener('click', () => {
@@ -761,45 +861,92 @@ excelFileInput.addEventListener('change', async (e) => {
   const file = e.target.files?.[0];
   if (!file) return;
   try {
+    showDataBanner(`Excel (${file.name}) wordt opgeslagen in SQLite...`);
     const buffer = await file.arrayBuffer();
-    loadWorkbookFromArrayBuffer(buffer, file.name);
+    await loadWorkbookFromArrayBuffer(buffer);
   } catch (err) {
-    showDataBanner(`Kon Excel-bestand niet inlezen: ${err.message}`, true);
+    showDataBanner(`Kon Excel-bestand niet opslaan in database: ${err.message}`, true);
   } finally {
     excelFileInput.value = '';
   }
 });
 
-async function loadDefaultExcel() {
-  showDataBanner('Excel-bestand (data/trackers.xlsx) wordt geladen...');
+async function loadFromDatabase() {
+  showDataBanner('Trackerdata wordt geladen uit SQLite-database...');
   try {
-    const response = await fetch('data/trackers.xlsx');
+    const response = await fetch('/api/data');
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const buffer = await response.arrayBuffer();
-    loadWorkbookFromArrayBuffer(buffer, 'data/trackers.xlsx');
+    const data = await response.json();
+    await applyDataset(data.projects, data.trackers);
   } catch (err) {
-    showDataBanner(
-      'Kon data/trackers.xlsx niet automatisch laden (open via http://localhost:8080 of kies het bestand handmatig via "📂 Laad Excel (.xlsx)").',
-      true
-    );
+    showDataBanner(`Kon SQLite-database niet laden: ${err.message}`, true);
   }
 }
 
-// Gratis Server-Side SSO + TOTP (alleen 0683143242 toegestaan)
+// Gratis Server-Side SSO + TOTP (met 14-dagen onthouden telefoonnummer & Admin-beheer)
+const REMEMBER_STORAGE_KEY = 'rm_remembered_phone_v1';
+const REMEMBER_DAYS_MS = 14 * 24 * 60 * 60 * 1000;
+
 const loginScreen = document.getElementById('login-screen');
 const appShell = document.getElementById('app-shell');
 const loginPhoneForm = document.getElementById('login-phone-form');
 const loginOtpForm = document.getElementById('login-otp-form');
 const loginPhoneInput = document.getElementById('login-phone');
 const loginOtpInput = document.getElementById('login-otp');
+const otpDigits = Array.from(document.querySelectorAll('.otp-digit'));
 const loginError = document.getElementById('login-error');
-const loginSmsToast = document.getElementById('login-sms-toast');
 const qrSetupBox = document.getElementById('qr-setup-box');
 const loginQrImg = document.getElementById('login-qr-img');
 const loginQrSecret = document.getElementById('login-qr-secret');
+const btnAdminUsers = document.getElementById('btn-admin-users');
 
 let activePhone = '';
+let currentUser = null;
 let dataLoaded = false;
+
+function getCookieValue(name) {
+  const match = document.cookie
+    .split(';')
+    .map((c) => c.trim())
+    .find((c) => c.startsWith(`${name}=`));
+  return match ? decodeURIComponent(match.slice(name.length + 1)) : null;
+}
+
+function saveRememberedPhone(phone) {
+  try {
+    localStorage.setItem(
+      REMEMBER_STORAGE_KEY,
+      JSON.stringify({ phone, expiresAt: Date.now() + REMEMBER_DAYS_MS })
+    );
+  } catch {
+    // Negeer opslagfouten
+  }
+}
+
+function getRememberedPhone() {
+  try {
+    const raw = localStorage.getItem(REMEMBER_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed.phone && parsed.expiresAt && Date.now() < parsed.expiresAt) {
+        return parsed.phone;
+      }
+      localStorage.removeItem(REMEMBER_STORAGE_KEY);
+    }
+  } catch {
+    // Negeer parsefouten
+  }
+  return getCookieValue('rm_remembered_phone');
+}
+
+function clearRememberedPhone() {
+  try {
+    localStorage.removeItem(REMEMBER_STORAGE_KEY);
+  } catch {
+    // Negeer
+  }
+  document.cookie = 'rm_remembered_phone=; Path=/; Max-Age=0; SameSite=Lax';
+}
 
 function showLoginError(msg) {
   loginError.textContent = msg;
@@ -808,93 +955,422 @@ function showLoginError(msg) {
 
 function clearLoginMessages() {
   loginError.classList.add('hidden');
-  loginSmsToast.classList.add('hidden');
 }
 
-function enterDashboard(phone) {
+function enterDashboard(user) {
+  currentUser = user;
+  if (user && user.phone) saveRememberedPhone(user.phone);
+  const isViewer = user && user.role === 'viewer';
+  btnAdminUsers.classList.toggle('hidden', !user || user.role !== 'admin');
+  document.getElementById('btn-new-project').classList.toggle('hidden', isViewer);
+  document.getElementById('btn-new-tracker').classList.toggle('hidden', isViewer);
+  document.getElementById('btn-import').classList.toggle('hidden', isViewer);
   loginScreen.classList.add('hidden');
   appShell.classList.remove('hidden');
   setTimeout(() => map.invalidateSize(), 50);
 
   if (!dataLoaded) {
     dataLoaded = true;
+    loadFromDatabase();
     if (window.rmLiveStart) window.rmLiveStart();
-    else loadDefaultExcel();
   }
 }
 
-  async function startAuth(showQr = false) {
-    clearLoginMessages();
-    try {
-      const res = await fetch('/api/auth/start', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ phone: activePhone || loginPhoneInput.value, showQr })
-      });
-      const data = await res.json();
-      if (!res.ok || !data.ok) {
+async function startAuth(isRememberedAuto = false) {
+  clearLoginMessages();
+  try {
+    const res = await fetch('/api/auth/start', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone: activePhone || loginPhoneInput.value })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      if (isRememberedAuto) {
+        clearRememberedPhone();
+        loginPhoneForm.classList.remove('hidden');
+        loginOtpForm.classList.add('hidden');
+      } else {
         showLoginError(data.error || 'Inloggen geweigerd.');
-        return;
       }
-
-        activePhone = data.phone;
-        loginPhoneForm.classList.add('hidden');
-        loginOtpForm.classList.remove('hidden');
-
-        if (data.qrDataUrl) {
-          loginQrImg.src = data.qrDataUrl;
-          loginQrSecret.textContent = data.manualSecret || '';
-          qrSetupBox.classList.remove('hidden');
-        } else {
-          qrSetupBox.classList.add('hidden');
-          loginSmsToast.textContent = `Voer de 6-cijferige code in uit je Authenticator-app voor ${data.phone}.`;
-          loginSmsToast.classList.remove('hidden');
-        }
-
-        loginOtpInput.value = '';
-        loginOtpInput.focus();
-      } catch {
-        showLoginError('Kan geen verbinding maken met de authenticatieserver.');
-      }
+      return;
     }
 
-    loginPhoneForm.addEventListener('submit', (e) => {
-      e.preventDefault();
-      activePhone = loginPhoneInput.value;
-      startAuth(false);
+    activePhone = data.phone;
+    loginPhoneInput.value = data.phone;
+    loginPhoneForm.classList.add('hidden');
+    loginOtpForm.classList.remove('hidden');
+
+    if (data.qrDataUrl) {
+      loginQrImg.src = data.qrDataUrl;
+      loginQrSecret.textContent = data.manualSecret || '';
+      qrSetupBox.classList.remove('hidden');
+    } else {
+      qrSetupBox.classList.add('hidden');
+    }
+
+    clearOtpInputs();
+  } catch {
+    showLoginError('Kan geen verbinding maken met de authenticatieserver.');
+  }
+}
+
+function syncOtpValue() {
+  const code = otpDigits.map((el) => el.value).join('');
+  loginOtpInput.value = code;
+  otpDigits.forEach((el) => el.classList.toggle('filled', el.value.length > 0));
+  return code;
+}
+
+function clearOtpInputs() {
+  otpDigits.forEach((el) => {
+    el.value = '';
+    el.classList.remove('filled');
+  });
+  loginOtpInput.value = '';
+  if (otpDigits[0]) otpDigits[0].focus();
+}
+
+otpDigits.forEach((input, idx) => {
+  input.addEventListener('input', (e) => {
+    const digits = e.target.value.replace(/\D/g, '');
+    if (digits.length > 1) {
+      digits.slice(0, otpDigits.length).split('').forEach((d, i) => {
+        if (otpDigits[i]) otpDigits[i].value = d;
+      });
+      const focusIdx = Math.min(digits.length, otpDigits.length - 1);
+      otpDigits[focusIdx].focus();
+    } else {
+      input.value = digits;
+      if (digits && idx < otpDigits.length - 1) {
+        otpDigits[idx + 1].focus();
+      }
+    }
+    syncOtpValue();
+  });
+
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Backspace' && !input.value && idx > 0) {
+      otpDigits[idx - 1].value = '';
+      otpDigits[idx - 1].focus();
+      syncOtpValue();
+    } else if (e.key === 'ArrowLeft' && idx > 0) {
+      otpDigits[idx - 1].focus();
+    } else if (e.key === 'ArrowRight' && idx < otpDigits.length - 1) {
+      otpDigits[idx + 1].focus();
+    }
+  });
+
+  input.addEventListener('paste', (e) => {
+    e.preventDefault();
+    const pasted = (e.clipboardData || window.clipboardData).getData('text').replace(/\D/g, '').slice(0, 6);
+    if (!pasted) return;
+    pasted.split('').forEach((d, i) => {
+      if (otpDigits[i]) otpDigits[i].value = d;
+    });
+    const focusIdx = Math.min(pasted.length, otpDigits.length - 1);
+    otpDigits[focusIdx].focus();
+    syncOtpValue();
+  });
+});
+
+function showLoginScreen() {
+  appShell.classList.add('hidden');
+  loginScreen.classList.remove('hidden');
+  clearLoginMessages();
+
+  const remembered = getRememberedPhone();
+  if (remembered) {
+    activePhone = remembered;
+    loginPhoneInput.value = remembered;
+    startAuth(true);
+  } else {
+    activePhone = '';
+    qrSetupBox.classList.add('hidden');
+    loginOtpForm.classList.add('hidden');
+    loginPhoneForm.classList.remove('hidden');
+    loginPhoneInput.value = '';
+  }
+}
+
+loginPhoneForm.addEventListener('submit', (e) => {
+  e.preventDefault();
+  activePhone = loginPhoneInput.value;
+  startAuth(false);
+});
+
+loginOtpForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  loginError.classList.add('hidden');
+  const code = syncOtpValue();
+  if (code.length !== 6) {
+    showLoginError('Vul alle 6 cijfers van je Authenticator-code in.');
+    return;
+  }
+  try {
+    const res = await fetch('/api/auth/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ phone: activePhone, code })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      showLoginError(data.error || 'Ongeldige code.');
+      return;
+    }
+    enterDashboard({ phone: data.phone, name: data.name, role: data.role });
+  } catch {
+    showLoginError('Verificatie mislukt door verbindingsfout.');
+  }
+});
+
+document.getElementById('login-back').addEventListener('click', () => {
+  clearRememberedPhone();
+  clearLoginMessages();
+  activePhone = '';
+  qrSetupBox.classList.add('hidden');
+  loginOtpForm.classList.add('hidden');
+  loginPhoneForm.classList.remove('hidden');
+  loginPhoneInput.value = '';
+  loginPhoneInput.focus();
+});
+
+document.getElementById('btn-logout').addEventListener('click', async () => {
+  await fetch('/api/auth/logout', { method: 'POST' });
+  currentUser = null;
+  showLoginScreen();
+});
+
+// Init: controleer bestaande server-sessie zonder login-scherm te flitsen
+(async function checkSession() {
+  try {
+    const res = await fetch('/api/me');
+    if (res.ok) {
+      const data = await res.json();
+      if (data.authenticated) {
+        enterDashboard({ phone: data.phone, name: data.name, role: data.role });
+        return;
+      }
+    }
+  } catch {
+    // Nog niet ingelogd
+  }
+  showLoginScreen();
+})();
+
+// ============================================================================
+// US-01, US-02, US-03: Project- en Trackerbeheer
+// ============================================================================
+function openModal(id) {
+  document.getElementById(id).classList.remove('hidden');
+}
+
+function closeModal(id) {
+  document.getElementById(id).classList.add('hidden');
+}
+
+document.querySelectorAll('.modal-close-btn').forEach((btn) => {
+  btn.addEventListener('click', () => closeModal(btn.dataset.close));
+});
+
+document.querySelectorAll('.modal .modal-backdrop').forEach((backdrop) => {
+  backdrop.addEventListener('click', () => backdrop.closest('.modal').classList.add('hidden'));
+});
+
+// US-01: Project aanmaken
+const projCreateError = document.getElementById('proj-create-error');
+
+document.getElementById('btn-new-project').addEventListener('click', () => {
+  projCreateError.classList.add('hidden');
+  document.getElementById('project-create-form').reset();
+  document.getElementById('proj-create-radius').value = '2.5';
+  openModal('project-create-modal');
+});
+
+document.getElementById('btn-use-map-center').addEventListener('click', () => {
+  const c = map.getCenter();
+  document.getElementById('proj-create-lat').value = c.lat.toFixed(6);
+  document.getElementById('proj-create-lon').value = c.lng.toFixed(6);
+});
+
+document.getElementById('project-create-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  projCreateError.classList.add('hidden');
+  try {
+    const res = await fetch('/api/projects', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        project: document.getElementById('proj-create-name').value,
+        plaats: document.getElementById('proj-create-place').value,
+        lat: document.getElementById('proj-create-lat').value,
+        lon: document.getElementById('proj-create-lon').value,
+        radiusKm: document.getElementById('proj-create-radius').value
+      })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      projCreateError.textContent = data.error || 'Project opslaan mislukt.';
+      projCreateError.classList.remove('hidden');
+      return;
+    }
+    closeModal('project-create-modal');
+    await loadFromDatabase();
+    map.setView([data.project.lat, data.project.lon], 12, { animate: true });
+  } catch (err) {
+    projCreateError.textContent = `Verbindingsfout: ${err.message}`;
+    projCreateError.classList.remove('hidden');
+  }
+});
+
+// US-02: Materiaal / GPS-tracker toevoegen
+const trkCreateType = document.getElementById('trk-create-type');
+const trkBordcodeField = document.getElementById('trk-bordcode-field');
+const trkCreateProject = document.getElementById('trk-create-project');
+const trkCreateError = document.getElementById('trk-create-error');
+
+function syncBordcodeVisibility() {
+  trkBordcodeField.style.display = trkCreateType.value === 'Verkeersbord' ? 'flex' : 'none';
+}
+trkCreateType.addEventListener('change', syncBordcodeVisibility);
+
+document.getElementById('btn-new-tracker').addEventListener('click', () => {
+  trkCreateError.classList.add('hidden');
+  document.getElementById('tracker-create-form').reset();
+  syncBordcodeVisibility();
+
+  trkCreateProject.innerHTML = '<option value="">Niet toegewezen</option>';
+  Object.entries(PROJECTS).forEach(([name, meta]) => {
+    if (meta.status === 'Afgerond') return;
+    const opt = document.createElement('option');
+    opt.value = name;
+    opt.textContent = `${name} (${meta.projectNumber || ''})`;
+    trkCreateProject.appendChild(opt);
+  });
+
+  openModal('tracker-create-modal');
+});
+
+document.getElementById('tracker-create-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  trkCreateError.classList.add('hidden');
+  try {
+    const res = await fetch('/api/trackers', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        type: trkCreateType.value,
+        bordcode: document.getElementById('trk-create-bordcode').value,
+        id: document.getElementById('trk-create-id').value,
+        devEui: document.getElementById('trk-create-deveui').value,
+        project: trkCreateProject.value || null
+      })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      trkCreateError.textContent = data.error || 'Registratie mislukt.';
+      trkCreateError.classList.remove('hidden');
+      return;
+    }
+    selectedId = data.tracker.id;
+    closeModal('tracker-create-modal');
+    await loadFromDatabase();
+  } catch (err) {
+    trkCreateError.textContent = `Verbindingsfout: ${err.message}`;
+    trkCreateError.classList.remove('hidden');
+  }
+});
+
+// US-03: Project beheren & materialen verplaatsen
+let managedProjectName = null;
+const projManageError = document.getElementById('proj-manage-error');
+
+function renderProjectManageContent() {
+  const proj = PROJECTS[managedProjectName];
+  if (!proj) return;
+
+  document.getElementById('proj-manage-title').textContent = `Project beheren — ${managedProjectName}`;
+  document.getElementById('proj-manage-meta').textContent = `${proj.projectNumber || ''} · Status: ${proj.status || 'Actief'}`;
+  document.getElementById('proj-edit-name').value = managedProjectName;
+  document.getElementById('proj-edit-place').value = proj.plaats || '';
+  document.getElementById('proj-edit-lat').value = proj.lat;
+  document.getElementById('proj-edit-lon').value = proj.lon;
+  document.getElementById('proj-edit-radius').value = proj.radiusKm;
+
+  const statusBtn = document.getElementById('btn-toggle-project-status');
+  statusBtn.textContent = proj.status === 'Afgerond' ? 'Project heropenen' : 'Project afronden';
+
+  const coupled = trackers.filter((t) => t.project === managedProjectName);
+  document.getElementById('proj-coupled-count').textContent = coupled.length;
+  const otherProjects = Object.keys(PROJECTS).filter(
+    (name) => name !== managedProjectName && PROJECTS[name].status !== 'Afgerond'
+  );
+
+  const coupledList = document.getElementById('proj-coupled-list');
+  if (coupled.length === 0) {
+    coupledList.innerHTML = '<div class="coords">Nog geen materialen gekoppeld aan dit project.</div>';
+  } else {
+    coupledList.innerHTML = coupled
+      .map((t) => {
+        const meta = STATUS_META[t.status] || STATUS_META.ok;
+        const moveOpts = otherProjects.map((p) => `<option value="${p}">${p}</option>`).join('');
+        return `
+          <div class="manage-row">
+            <div>
+              <strong>${t.materiaal}</strong> <span class="badge badge-${t.status}">${meta.label}</span>
+              <div class="coords">ID: ${t.id} · DevEUI: ${t.devEui || '-'}</div>
+            </div>
+            <div class="manage-row-actions">
+              ${
+                otherProjects.length > 0
+                  ? `<select class="move-target-select" data-trk="${t.id}">${moveOpts}</select>
+                     <button class="btn btn-secondary btn-sm btn-move-trk" data-trk="${t.id}" type="button">Verplaats</button>`
+                  : ''
+              }
+              <button class="btn btn-ghost btn-sm btn-uncouple-trk" data-trk="${t.id}" type="button">Ontkoppel</button>
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    coupledList.querySelectorAll('.btn-move-trk').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const trkId = btn.dataset.trk;
+        const select = coupledList.querySelector(`.move-target-select[data-trk="${trkId}"]`);
+        if (!select || !select.value) return;
+        await assignMaterial(trkId, select.value, `Overgeplaatst van ${managedProjectName} naar ${select.value}`);
+      });
     });
 
-      document.getElementById('login-show-qr').addEventListener('click', () => {
-        startAuth(true);
+    coupledList.querySelectorAll('.btn-uncouple-trk').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        await assignMaterial(btn.dataset.trk, null, `Ontkoppeld van ${managedProjectName}`);
       });
+    });
+  }
 
-      loginOtpForm.addEventListener('submit', async (e) => {
-        e.preventDefault();
-        loginError.classList.add('hidden');
-          try {
-            const res = await fetch('/api/auth/verify', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ phone: activePhone, code: loginOtpInput.value.trim() })
-            });
-            const data = await res.json();
-            if (!res.ok || !data.ok) {
-              showLoginError(data.error || 'Ongeldige code.');
-              return;
-            }
-            enterDashboard(data.phone);
-          } catch {
-            showLoginError('Verificatie mislukt door verbindingsfout.');
-          }
-        });
+  // Bestaande niet-toegewezen materialen
+  const unassigned = trackers.filter((t) => !t.project);
+  const unassignedSelect = document.getElementById('proj-add-unassigned-select');
+  const addBtn = document.getElementById('btn-add-unassigned');
+  if (unassigned.length === 0) {
+    unassignedSelect.innerHTML = '<option value="">Geen niet-toegewezen materialen beschikbaar</option>';
+    addBtn.disabled = true;
+  } else {
+    unassignedSelect.innerHTML = unassigned
+      .map((t) => `<option value="${t.id}">${t.materiaal} (${t.devEui})</option>`)
+      .join('');
+    addBtn.disabled = false;
+  }
+}
 
-      document.getElementById('login-back').addEventListener('click', () => {
-        clearLoginMessages();
-        activePhone = '';
-        qrSetupBox.classList.add('hidden');
-        loginOtpForm.classList.add('hidden');
-        loginPhoneForm.classList.remove('hidden');
-      });
+function openProjectManageModal(projectName) {
+  managedProjectName = projectName;
+  projManageError.classList.add('hidden');
+  renderProjectManageContent();
+  openModal('project-manage-modal');
+}
 
         document.getElementById('btn-logout').addEventListener('click', async () => {
           await fetch('/api/auth/logout', { method: 'POST' });
@@ -909,19 +1385,314 @@ function enterDashboard(phone) {
           loginScreen.classList.remove('hidden');
         });
 
-        // Init: controleer bestaande server-sessie zonder login-scherm te flitsen
-        (async function checkSession() {
-          try {
-            const res = await fetch('/api/me');
-            if (res.ok) {
-              const data = await res.json();
-              if (data.authenticated) {
-                enterDashboard(data.phone);
-                return;
+async function assignMaterial(trackerId, targetProject, note) {
+  projManageError.classList.add('hidden');
+  try {
+    const res = await fetch(`/api/trackers/${encodeURIComponent(trackerId)}/assign`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ project: targetProject, note })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      projManageError.textContent = data.error || 'Koppeling bijwerken mislukt.';
+      projManageError.classList.remove('hidden');
+      return;
+    }
+    await loadFromDatabase();
+    renderProjectManageContent();
+  } catch (err) {
+    projManageError.textContent = `Verbindingsfout: ${err.message}`;
+    projManageError.classList.remove('hidden');
+  }
+}
+
+document.getElementById('btn-add-unassigned').addEventListener('click', async () => {
+  const trkId = document.getElementById('proj-add-unassigned-select').value;
+  if (!trkId || !managedProjectName) return;
+  await assignMaterial(trkId, managedProjectName, `Toegevoegd aan ${managedProjectName}`);
+});
+
+document.getElementById('project-edit-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  projManageError.classList.add('hidden');
+  const proj = PROJECTS[managedProjectName];
+  if (!proj) return;
+  try {
+    const res = await fetch(`/api/projects/${encodeURIComponent(proj.projectNumber)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        project: document.getElementById('proj-edit-name').value,
+        plaats: document.getElementById('proj-edit-place').value,
+        lat: document.getElementById('proj-edit-lat').value,
+        lon: document.getElementById('proj-edit-lon').value,
+        radiusKm: document.getElementById('proj-edit-radius').value,
+        status: proj.status
+      })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      projManageError.textContent = data.error || 'Project opslaan mislukt.';
+      projManageError.classList.remove('hidden');
+      return;
+    }
+    managedProjectName = data.project.project;
+    await loadFromDatabase();
+    renderProjectManageContent();
+  } catch (err) {
+    projManageError.textContent = `Verbindingsfout: ${err.message}`;
+    projManageError.classList.remove('hidden');
+  }
+});
+
+document.getElementById('btn-toggle-project-status').addEventListener('click', async () => {
+  projManageError.classList.add('hidden');
+  const proj = PROJECTS[managedProjectName];
+  if (!proj) return;
+  const nextStatus = proj.status === 'Afgerond' ? 'Actief' : 'Afgerond';
+  try {
+    const res = await fetch(`/api/projects/${encodeURIComponent(proj.projectNumber)}`, {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status: nextStatus })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      projManageError.textContent = data.error || 'Status wijzigen mislukt.';
+      projManageError.classList.remove('hidden');
+      return;
+    }
+    await loadFromDatabase();
+    renderProjectManageContent();
+  } catch (err) {
+    projManageError.textContent = `Verbindingsfout: ${err.message}`;
+    projManageError.classList.remove('hidden');
+  }
+});
+
+// ============================================================================
+// Admin Dashboard: Telefoonnummers & SSO-gebruikers beheren
+// ============================================================================
+const adminUsersError = document.getElementById('admin-users-error');
+const adminUsersInfo = document.getElementById('admin-users-info');
+const adminUsersList = document.getElementById('admin-users-list');
+const adminUsersCount = document.getElementById('admin-users-count');
+const adminAuditList = document.getElementById('admin-audit-list');
+const adminAuditCount = document.getElementById('admin-audit-count');
+const adminTabUsers = document.getElementById('admin-tab-users');
+const adminTabAudit = document.getElementById('admin-tab-audit');
+const adminTabButtons = document.querySelectorAll('.admin-tab');
+
+function switchAdminTab(tab) {
+  clearAdminMessages();
+  adminTabButtons.forEach((b) => b.classList.toggle('active', b.dataset.adminTab === tab));
+  adminTabUsers.classList.toggle('hidden', tab !== 'users');
+  adminTabAudit.classList.toggle('hidden', tab !== 'audit');
+  if (tab === 'audit') loadAdminAuditLogs();
+  else loadAdminUsers();
+}
+
+adminTabButtons.forEach((btn) => {
+  btn.addEventListener('click', () => switchAdminTab(btn.dataset.adminTab));
+});
+
+document.getElementById('btn-refresh-audit').addEventListener('click', loadAdminAuditLogs);
+
+const ROLE_LABELS = {
+  admin: 'Admin',
+  user: 'Medewerker',
+  viewer: 'Alleen lezen'
+};
+
+async function loadAdminAuditLogs() {
+  try {
+    const res = await fetch('/api/admin/audit-logs');
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      showAdminError(data.error || 'Kon activiteitenlogboek niet laden.');
+      return;
+    }
+    const logs = data.logs || [];
+    adminAuditCount.textContent = logs.length;
+    if (logs.length === 0) {
+      adminAuditList.innerHTML = '<div class="coords">Nog geen activiteiten geregistreerd.</div>';
+      return;
+    }
+    adminAuditList.innerHTML = logs
+      .map(
+        (l) => `
+        <div class="manage-row">
+          <div>
+            <strong>${l.details}</strong>
+            <div class="coords">${l.actorPhone}${l.actorName ? ` (${l.actorName})` : ''} · ${l.action}</div>
+          </div>
+          <span class="coords">${formatDateTime(l.timestamp)}</span>
+        </div>
+      `
+      )
+      .join('');
+  } catch (err) {
+    showAdminError(`Verbindingsfout: ${err.message}`);
+  }
+}
+
+function clearAdminMessages() {
+  adminUsersError.classList.add('hidden');
+  adminUsersInfo.classList.add('hidden');
+}
+
+function showAdminError(msg) {
+  adminUsersError.textContent = msg;
+  adminUsersError.classList.remove('hidden');
+  adminUsersInfo.classList.add('hidden');
+}
+
+function showAdminInfo(msg) {
+  adminUsersInfo.textContent = msg;
+  adminUsersInfo.classList.remove('hidden');
+  adminUsersError.classList.add('hidden');
+}
+
+async function loadAdminUsers() {
+  try {
+    const res = await fetch('/api/admin/users');
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      showAdminError(data.error || 'Kon gebruikers niet laden.');
+      return;
+    }
+
+    const users = data.users || [];
+    adminUsersCount.textContent = users.length;
+    adminUsersList.innerHTML = users
+      .map((u) => {
+        const isSelf = currentUser && u.phone === currentUser.phone;
+        const pairBadge = u.isPaired
+          ? '<span class="badge badge-ok">Authenticator gekoppeld</span>'
+          : '<span class="badge badge-low_battery">1e login: QR-code</span>';
+        const activeBadge = u.active
+          ? ''
+          : '<span class="badge badge-moved">Geblokkeerd</span>';
+        return `
+          <div class="manage-row" data-user-row="${u.phone}">
+            <div>
+              <strong>${u.phone}</strong> ${pairBadge} ${activeBadge}
+              <div class="coords">Laatste login: ${u.lastLoginAt ? formatDateTime(u.lastLoginAt) : 'Nog niet ingelogd'}</div>
+            </div>
+            <div class="manage-row-actions">
+              <input class="admin-edit-input edit-user-name" data-phone="${u.phone}" type="text" value="${(u.name || '').replace(/"/g, '&quot;')}" placeholder="Naam" />
+              <select class="edit-user-role" data-phone="${u.phone}" ${isSelf ? 'disabled' : ''}>
+                <option value="user" ${u.role === 'user' ? 'selected' : ''}>${ROLE_LABELS.user}</option>
+                <option value="viewer" ${u.role === 'viewer' ? 'selected' : ''}>${ROLE_LABELS.viewer}</option>
+                <option value="admin" ${u.role === 'admin' ? 'selected' : ''}>${ROLE_LABELS.admin}</option>
+              </select>
+              <button class="btn btn-primary btn-sm btn-save-user" data-phone="${u.phone}" type="button">Opslaan</button>
+              <button class="btn btn-secondary btn-sm btn-reset-qr" data-phone="${u.phone}" type="button">Reset QR</button>
+              ${
+                !isSelf
+                  ? `<button class="btn btn-ghost btn-sm btn-toggle-active" data-phone="${u.phone}" data-active="${u.active ? '1' : '0'}" type="button">
+                       ${u.active ? 'Blokkeer' : 'Activeer'}
+                     </button>
+                     <button class="btn btn-ghost btn-sm btn-delete-user" data-phone="${u.phone}" type="button" style="color:#dc2626;">
+                       Verwijder
+                     </button>`
+                  : '<span class="coords">(Jouw account)</span>'
               }
-            }
-          } catch {
-            // Nog niet ingelogd
-          }
-          loginScreen.classList.remove('hidden');
-        })();
+            </div>
+          </div>
+        `;
+      })
+      .join('');
+
+    adminUsersList.querySelectorAll('.btn-save-user').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const phone = btn.dataset.phone;
+        const nameEl = adminUsersList.querySelector(`.edit-user-name[data-phone="${phone}"]`);
+        const roleEl = adminUsersList.querySelector(`.edit-user-role[data-phone="${phone}"]`);
+        const r = await fetch(`/api/admin/users/${encodeURIComponent(phone)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: nameEl.value, role: roleEl.value })
+        });
+        const d = await r.json();
+        if (!r.ok || !d.ok) return showAdminError(d.error || 'Opslaan mislukt.');
+        showAdminInfo(`Gegevens van ${phone} opgeslagen (${ROLE_LABELS[d.user.role] || d.user.role}).`);
+        loadAdminUsers();
+      });
+    });
+
+    adminUsersList.querySelectorAll('.btn-reset-qr').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const phone = btn.dataset.phone;
+        const r = await fetch(`/api/admin/users/${encodeURIComponent(phone)}/reset-totp`, { method: 'POST' });
+        const d = await r.json();
+        if (!r.ok || !d.ok) return showAdminError(d.error || 'Reset mislukt.');
+        showAdminInfo(`Authenticator voor ${phone} gereset. Bij de volgende login verschijnt een nieuwe QR-code.`);
+        loadAdminUsers();
+      });
+    });
+
+    adminUsersList.querySelectorAll('.btn-toggle-active').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const phone = btn.dataset.phone;
+        const nextActive = btn.dataset.active !== '1';
+        const r = await fetch(`/api/admin/users/${encodeURIComponent(phone)}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ active: nextActive })
+        });
+        const d = await r.json();
+        if (!r.ok || !d.ok) return showAdminError(d.error || 'Status wijzigen mislukt.');
+        showAdminInfo(`Telefoonnummer ${phone} is nu ${nextActive ? 'actief' : 'geblokkeerd'}.`);
+        loadAdminUsers();
+      });
+    });
+
+    adminUsersList.querySelectorAll('.btn-delete-user').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const phone = btn.dataset.phone;
+        const r = await fetch(`/api/admin/users/${encodeURIComponent(phone)}`, { method: 'DELETE' });
+        const d = await r.json();
+        if (!r.ok || !d.ok) return showAdminError(d.error || 'Verwijderen mislukt.');
+        showAdminInfo(`Telefoonnummer ${phone} verwijderd.`);
+        loadAdminUsers();
+      });
+    });
+  } catch (err) {
+    showAdminError(`Verbindingsfout: ${err.message}`);
+  }
+}
+
+btnAdminUsers.addEventListener('click', () => {
+  clearAdminMessages();
+  document.getElementById('admin-add-user-form').reset();
+  openModal('admin-users-modal');
+  switchAdminTab('users');
+});
+
+document.getElementById('admin-add-user-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  clearAdminMessages();
+  try {
+    const res = await fetch('/api/admin/users', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        phone: document.getElementById('admin-phone').value,
+        name: document.getElementById('admin-name').value,
+        role: document.getElementById('admin-role').value
+      })
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      showAdminError(data.error || 'Toevoegen mislukt.');
+      return;
+    }
+    document.getElementById('admin-add-user-form').reset();
+    showAdminInfo(`Telefoonnummer ${data.user.phone} toegevoegd. Bij eerste login verschijnt automatisch de Authenticator QR-code.`);
+    loadAdminUsers();
+  } catch (err) {
+    showAdminError(`Verbindingsfout: ${err.message}`);
+  }
+});

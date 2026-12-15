@@ -24,33 +24,38 @@
       <p class="login-subtitle">Meld je aan met je geautoriseerde RM Verkeerstechniek telefoonnummer.</p>
 
       <div id="login-error" class="login-alert error hidden" role="alert"></div>
-      <div id="login-sms-toast" class="login-alert info hidden" role="status"></div>
 
       <form id="login-phone-form" class="login-form">
         <label for="login-phone">Telefoonnummer</label>
         <input id="login-phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="06..." required />
         <button class="btn btn-primary login-btn" type="submit">
-          Ga verder met Authenticator SSO (gratis)
+          Ga verder met Authenticator SSO
         </button>
       </form>
 
       <form id="login-otp-form" class="login-form hidden">
         <div id="qr-setup-box" class="qr-setup-box hidden">
           <p class="qr-hint">Scan deze QR-code 1x met <strong>Google Authenticator</strong> of <strong>Microsoft
-              Authenticator</strong> (100% gratis, geen SMS-kosten):</p>
+              Authenticator</strong>:</p>
           <img id="login-qr-img" alt="Authenticator QR-code" class="login-qr-img" />
           <div class="qr-secret">Sleutel: <code id="login-qr-secret"></code></div>
         </div>
-        <label for="login-otp">6-cijferige code uit Authenticator-app</label>
-        <input id="login-otp" type="text" inputmode="numeric" maxlength="6" placeholder="123456" required />
+        <label for="otp-digit-0">6-cijferige code uit Authenticator-app</label>
+        <input id="login-otp" type="hidden" />
+        <div class="otp-boxes" id="otp-boxes" aria-label="6-cijferige verificatiecode">
+          <input id="otp-digit-0" class="otp-digit" type="text" inputmode="numeric" maxlength="1" autocomplete="one-time-code" aria-label="Cijfer 1" />
+          <input id="otp-digit-1" class="otp-digit" type="text" inputmode="numeric" maxlength="1" aria-label="Cijfer 2" />
+          <input id="otp-digit-2" class="otp-digit" type="text" inputmode="numeric" maxlength="1" aria-label="Cijfer 3" />
+          <span class="otp-sep" aria-hidden="true">-</span>
+          <input id="otp-digit-3" class="otp-digit" type="text" inputmode="numeric" maxlength="1" aria-label="Cijfer 4" />
+          <input id="otp-digit-4" class="otp-digit" type="text" inputmode="numeric" maxlength="1" aria-label="Cijfer 5" />
+          <input id="otp-digit-5" class="otp-digit" type="text" inputmode="numeric" maxlength="1" aria-label="Cijfer 6" />
+        </div>
         <button class="btn btn-primary login-btn" type="submit">
           Verifiëren &amp; Inloggen
         </button>
-        <button id="login-show-qr" class="btn btn-secondary login-btn" type="button">
-          QR-code tonen / opnieuw koppelen
-        </button>
         <button id="login-back" class="btn btn-ghost login-btn" type="button">
-          ← Ander nummer invoeren
+          ← Ander nummer gebruiken
         </button>
       </form>
     </div>
@@ -66,12 +71,21 @@
         </div>
       </div>
       <div class="topbar-actions">
+        <button id="btn-new-project" class="btn btn-primary" type="button">
+          + Project aanmaken
+        </button>
+        <button id="btn-new-tracker" class="btn btn-secondary" type="button">
+          + Materiaal/tracker toevoegen
+        </button>
         <input id="excel-file-input" type="file" accept=".xlsx,.xls" hidden />
-        <button id="btn-import" class="btn btn-secondary" type="button">
-          📂 Laad Excel (.xlsx)
+        <button id="btn-import" class="btn btn-ghost" type="button">
+          Laad Excel (.xlsx)
         </button>
         <button id="btn-export" class="btn btn-excel" type="button">
-          ⬇ Exporteer naar Excel (.csv)
+          Exporteer naar Excel (.csv)
+        </button>
+        <button id="btn-admin-users" class="btn btn-secondary hidden" type="button">
+          Admin
         </button>
         <button id="btn-logout" class="btn btn-ghost" type="button">
           Uitloggen
@@ -127,9 +141,10 @@
           <label for="type-filter">Materiaaltype</label>
           <select id="type-filter">
             <option value="all">Alle types</option>
-            <option value="Bord">Bord</option>
-            <option value="Hek">Hek</option>
-            <option value="Baken">Baken</option>
+            <option value="Verkeersbord">Verkeersbord</option>
+            <option value="Afzethek">Afzethek</option>
+            <option value="Verkeersbaken">Verkeersbaken</option>
+            <option value="Verkeerszuil">Verkeerszuil</option>
           </select>
         </div>
         <div class="filter-group">
@@ -194,12 +209,14 @@
           <table>
             <thead>
               <tr>
+                <th>Projectnr.</th>
                 <th>Project</th>
-                <th>Geofence straal</th>
-                <th>Totaal materialen</th>
+                <th>Locatie &amp; Geofence</th>
+                <th>Materialen</th>
                 <th>Afwijkende locatie</th>
-                <th>Batterij &lt; 20% (Onderhoud)</th>
+                <th>Batterij &lt; 20%</th>
                 <th>Lang geen signaal</th>
+                <th>Beheer</th>
               </tr>
             </thead>
             <tbody id="project-summary-body"></tbody>
@@ -240,6 +257,224 @@
         </div>
       </section>
     </main>
+
+    <!-- US-01: Project aanmaken modal -->
+    <div id="project-create-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="proj-create-title">
+      <div class="modal-backdrop"></div>
+      <div class="modal-panel">
+        <div class="modal-header">
+          <h3 id="proj-create-title">Project aanmaken</h3>
+          <button class="btn-icon modal-close-btn" data-close="project-create-modal" type="button" aria-label="Sluiten">✕</button>
+        </div>
+        <form id="project-create-form">
+          <div class="modal-body">
+            <div id="proj-create-error" class="login-alert error hidden" role="alert"></div>
+            <div class="form-grid">
+              <div class="form-field">
+                <label for="proj-create-name">Projectnaam *</label>
+                <input id="proj-create-name" type="text" placeholder="Bijv. Project Zeewolde N305" required />
+              </div>
+              <div class="form-field">
+                <label for="proj-create-place">Projectlocatie *</label>
+                <input id="proj-create-place" type="text" placeholder="Bijv. Zeewolde" required />
+              </div>
+              <div class="form-field">
+                <label for="proj-create-lat">Latitude *</label>
+                <input id="proj-create-lat" type="number" step="any" placeholder="52.3306" required />
+              </div>
+              <div class="form-field">
+                <label for="proj-create-lon">Longitude *</label>
+                <input id="proj-create-lon" type="number" step="any" placeholder="5.5416" required />
+              </div>
+              <div class="form-field">
+                <label for="proj-create-radius">Geofence-radius (km) *</label>
+                <input id="proj-create-radius" type="number" step="0.1" min="0.1" value="2.5" required />
+              </div>
+              <div class="form-field" style="justify-content:flex-end;">
+                <button id="btn-use-map-center" class="btn btn-ghost btn-sm" type="button">Gebruik huidig kaartcentrum</button>
+              </div>
+            </div>
+          </div>
+          <div class="modal-footer">
+            <button class="btn btn-ghost modal-close-btn" data-close="project-create-modal" type="button">Annuleren</button>
+            <button class="btn btn-primary" type="submit">Project opslaan</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- US-02: Materiaal / GPS-tracker toevoegen modal -->
+    <div id="tracker-create-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="trk-create-title">
+      <div class="modal-backdrop"></div>
+      <div class="modal-panel">
+        <div class="modal-header">
+          <h3 id="trk-create-title">Materiaal / tracker toevoegen</h3>
+          <button class="btn-icon modal-close-btn" data-close="tracker-create-modal" type="button" aria-label="Sluiten">✕</button>
+        </div>
+        <form id="tracker-create-form">
+          <div class="modal-body">
+            <div id="trk-create-error" class="login-alert error hidden" role="alert"></div>
+            <div class="form-grid">
+              <div class="form-field">
+                <label for="trk-create-type">Materiaaltype *</label>
+                <select id="trk-create-type" required>
+                  <option value="Verkeersbord">Verkeersbord</option>
+                  <option value="Afzethek">Afzethek</option>
+                  <option value="Verkeersbaken">Verkeersbaken</option>
+                  <option value="Verkeerszuil">Verkeerszuil</option>
+                </select>
+              </div>
+              <div class="form-field" id="trk-bordcode-field">
+                <label for="trk-create-bordcode">Bordcode (bijv. J16)</label>
+                <input id="trk-create-bordcode" type="text" placeholder="J16" />
+              </div>
+              <div class="form-field">
+                <label for="trk-create-id">Uniek materiaalnummer / ID *</label>
+                <input id="trk-create-id" type="text" placeholder="RM-MAT-0001" required />
+              </div>
+              <div class="form-field">
+                <label for="trk-create-deveui">Tracker DevEUI (16 hex) *</label>
+                <input id="trk-create-deveui" type="text" maxlength="23" placeholder="70B3D57ED0060001" required />
+              </div>
+              <div class="form-field" style="grid-column: 1 / -1;">
+                <label for="trk-create-project">Toewijzen aan project</label>
+                <select id="trk-create-project">
+                  <option value="">Niet toegewezen</option>
+                </select>
+              </div>
+            </div>
+          </div>
+          <div class="modal-footer">
+            <button class="btn btn-ghost modal-close-btn" data-close="tracker-create-modal" type="button">Annuleren</button>
+            <button class="btn btn-primary" type="submit">Materiaal registreren</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+    <!-- US-03: Project beheren & materialen verplaatsen modal -->
+    <div id="project-manage-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="proj-manage-title">
+      <div class="modal-backdrop"></div>
+      <div class="modal-panel modal-panel-lg">
+        <div class="modal-header">
+          <div>
+            <h3 id="proj-manage-title">Project beheren</h3>
+            <div class="card-subtitle" id="proj-manage-meta"></div>
+          </div>
+          <button class="btn-icon modal-close-btn" data-close="project-manage-modal" type="button" aria-label="Sluiten">✕</button>
+        </div>
+        <div class="modal-body">
+          <div id="proj-manage-error" class="login-alert error hidden" role="alert"></div>
+          <form id="project-edit-form">
+            <div class="form-grid">
+              <div class="form-field">
+                <label for="proj-edit-name">Projectnaam *</label>
+                <input id="proj-edit-name" type="text" required />
+              </div>
+              <div class="form-field">
+                <label for="proj-edit-place">Projectlocatie *</label>
+                <input id="proj-edit-place" type="text" required />
+              </div>
+              <div class="form-field">
+                <label for="proj-edit-lat">Latitude *</label>
+                <input id="proj-edit-lat" type="number" step="any" required />
+              </div>
+              <div class="form-field">
+                <label for="proj-edit-lon">Longitude *</label>
+                <input id="proj-edit-lon" type="number" step="any" required />
+              </div>
+              <div class="form-field">
+                <label for="proj-edit-radius">Geofence-radius (km) *</label>
+                <input id="proj-edit-radius" type="number" step="0.1" min="0.1" required />
+              </div>
+              <div class="form-field" style="justify-content:flex-end; flex-direction:row; align-items:flex-end; gap:8px;">
+                <button class="btn btn-primary btn-sm" type="submit">Wijzigingen opslaan</button>
+                <button id="btn-toggle-project-status" class="btn btn-warning btn-sm" type="button">Project afronden</button>
+              </div>
+            </div>
+          </form>
+
+          <div class="manage-section">
+            <h4>Gekoppelde materialen (<span id="proj-coupled-count">0</span>)</h4>
+            <div id="proj-coupled-list" class="manage-list"></div>
+          </div>
+
+          <div class="manage-section">
+            <h4>Niet-toegewezen materiaal toevoegen</h4>
+            <div class="assign-add-row">
+              <select id="proj-add-unassigned-select"></select>
+              <button id="btn-add-unassigned" class="btn btn-secondary btn-sm" type="button">+ Koppelen aan project</button>
+            </div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button class="btn btn-ghost modal-close-btn" data-close="project-manage-modal" type="button">Sluiten</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Admin Dashboard: Telefoonnummers & SSO-gebruikers beheren -->
+    <div id="admin-users-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="admin-users-title">
+      <div class="modal-backdrop"></div>
+      <div class="modal-panel modal-panel-lg">
+        <div class="modal-header">
+          <div>
+            <h3 id="admin-users-title">Admin Dashboard</h3>
+            <div class="card-subtitle">Beheer geautoriseerde telefoonnummers, rollen en bekijk het activiteitenlogboek.</div>
+          </div>
+          <button class="btn-icon modal-close-btn" data-close="admin-users-modal" type="button" aria-label="Sluiten">✕</button>
+        </div>
+        <div class="modal-body">
+          <div class="admin-tabs" role="tablist">
+            <button class="admin-tab active" data-admin-tab="users" type="button" role="tab">Gebruikers &amp; Rollen</button>
+            <button class="admin-tab" data-admin-tab="audit" type="button" role="tab">Activiteitenlogboek</button>
+          </div>
+
+          <div id="admin-users-error" class="login-alert error hidden" role="alert"></div>
+          <div id="admin-users-info" class="login-alert info hidden" role="status"></div>
+
+          <div id="admin-tab-users">
+            <form id="admin-add-user-form">
+              <div class="form-grid" style="grid-template-columns: 1.1fr 1.1fr 1fr auto; align-items: end;">
+                <div class="form-field">
+                  <label for="admin-phone">Telefoonnummer *</label>
+                  <input id="admin-phone" type="tel" placeholder="0612345678" required />
+                </div>
+                <div class="form-field">
+                  <label for="admin-name">Naam medewerker</label>
+                  <input id="admin-name" type="text" placeholder="Bijv. Jan Jansen" />
+                </div>
+                <div class="form-field">
+                  <label for="admin-role">Rol</label>
+                  <select id="admin-role">
+                    <option value="user">Medewerker</option>
+                    <option value="viewer">Alleen lezen</option>
+                    <option value="admin">Admin</option>
+                  </select>
+                </div>
+                <button class="btn btn-primary btn-sm" type="submit" style="height: 36px;">+ Toevoegen</button>
+              </div>
+            </form>
+
+            <div class="manage-section" style="margin-top: 14px;">
+              <h4>Geautoriseerde telefoonnummers (<span id="admin-users-count">0</span>)</h4>
+              <div id="admin-users-list" class="manage-list" style="max-height: 320px;"></div>
+            </div>
+          </div>
+
+          <div id="admin-tab-audit" class="hidden">
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+              <h4 style="margin:0; font-size:0.88rem;">Recente activiteiten (<span id="admin-audit-count">0</span>)</h4>
+              <button id="btn-refresh-audit" class="btn btn-ghost btn-sm" type="button">Vernieuwen</button>
+            </div>
+            <div id="admin-audit-list" class="manage-list" style="max-height: 380px;"></div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button class="btn btn-ghost modal-close-btn" data-close="admin-users-modal" type="button">Sluiten</button>
+        </div>
+      </div>
+    </div>
   </div>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"

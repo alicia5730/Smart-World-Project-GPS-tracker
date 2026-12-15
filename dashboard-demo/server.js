@@ -3,12 +3,15 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const QRCode = require('qrcode');
+const db = require('./db');
 
 const PORT = process.env.PORT || 8080;
 const HOST = process.env.HOST || '127.0.0.1'; // bind lokaal; externe hosting vereist HTTPS
 const ALLOWED_PHONE = '0683143242';
+const INITIAL_ADMIN_PHONE = '0683143242';
 const CONFIG_PATH = path.join(__dirname, '.auth-config.json');
 const SESSION_COOKIE = 'rm_sso_session';
+const REMEMBER_PHONE_COOKIE = 'rm_remembered_phone';
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000; // 8 uur
 const LIVE_DATA_PATH = path.join(__dirname, "data", "live-trackers.json");
 const sseClients = new Set();
@@ -22,6 +25,7 @@ fs.watchFile(LIVE_DATA_PATH, { interval: 1000 }, (now, before) => {
     catch (_) { sseClients.delete(response); }
   }
 });
+const REMEMBER_PHONE_TTL_SEC = 14 * 24 * 60 * 60; // 14 dagen
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -111,17 +115,13 @@ function loadOrCreateAuthConfig() {
     }
   }
   const config = {
-    phone: ALLOWED_PHONE,
+    phone: INITIAL_ADMIN_PHONE,
     totpSecret: toBase32(crypto.randomBytes(20)),
     sessionSecret: crypto.randomBytes(32).toString('hex'),
     isPaired: false
   };
   fs.writeFileSync(CONFIG_PATH, JSON.stringify(config, null, 2), 'utf8');
   return config;
-}
-
-function saveAuthConfig(config) {
-  fs.writeFileSync(CONFIG_PATH, JSON.stringify(config, null, 2), 'utf8');
 }
 
 let authConfig = loadOrCreateAuthConfig();
@@ -145,12 +145,10 @@ function otpFailed(req) {
 function otpSucceeded(req) {
   otpFailures.delete(req.socket.remoteAddress || 'unknown');
 }
+db.ensureInitialAdmin(INITIAL_ADMIN_PHONE, authConfig.totpSecret, authConfig.isPaired);
 
 function normalizeDutchPhone(raw) {
-  let digits = String(raw || '').replace(/[\s\-().]/g, '');
-  if (digits.startsWith('+31')) digits = '0' + digits.slice(3);
-  else if (digits.startsWith('0031')) digits = '0' + digits.slice(4);
-  return digits;
+  return db.normalizeDutchPhone(raw);
 }
 
 function signSession(phone) {
@@ -188,8 +186,10 @@ function parseSessionFromReq(req) {
 
   try {
     const data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
-    if (!data.exp || Date.now() > data.exp || data.phone !== ALLOWED_PHONE) return null;
-    return data;
+    if (!data.exp || Date.now() > data.exp) return null;
+    const user = db.getUserByPhone(data.phone);
+    if (!user || !user.active) return null;
+    return { phone: user.phone, name: user.name, role: user.role, exp: data.exp };
   } catch {
     return null;
   }
@@ -204,12 +204,12 @@ function sendJson(res, status, data, extraHeaders = {}) {
   res.end(JSON.stringify(data));
 }
 
-function readJsonBody(req) {
+function readJsonBody(req, maxBytes = 16 * 1024) {
   return new Promise((resolve, reject) => {
     let body = '';
     req.on('data', (chunk) => {
       body += chunk;
-      if (body.length > 16 * 1024) {
+      if (body.length > maxBytes) {
         reject(new Error('Payload te groot'));
         req.destroy();
       }
@@ -233,17 +233,22 @@ const server = http.createServer(async (req, res) => {
   if (urlPath === '/api/me' && req.method === 'GET') {
     const session = parseSessionFromReq(req);
     if (!session) return sendJson(res, 401, { authenticated: false });
-    return sendJson(res, 200, { authenticated: true, phone: session.phone });
+    return sendJson(res, 200, {
+      authenticated: true,
+      phone: session.phone,
+      name: session.name,
+      role: session.role
+    });
   }
 
   if (urlPath === '/api/auth/start' && req.method === 'POST') {
     try {
-      const { phone, showQr } = await readJsonBody(req);
-      const normalized = normalizeDutchPhone(phone);
-      if (normalized !== ALLOWED_PHONE) {
+      const { phone } = await readJsonBody(req);
+      const user = db.getUserByPhone(phone);
+      if (!user || !user.active) {
         return sendJson(res, 403, {
           ok: false,
-          error: 'Onbekend of niet-geautoriseerd telefoonnummer. Alleen geautoriseerde gebruikers hebben toegang.'
+          error: 'Onbekend of geblokkeerd telefoonnummer. Neem contact op met een beheerder.'
         });
       }
 
@@ -254,14 +259,17 @@ const server = http.createServer(async (req, res) => {
       }
       const otpauthUrl = `otpauth://totp/RM%20Verkeerstechniek:${ALLOWED_PHONE}?secret=${authConfig.totpSecret}&issuer=RM%20Verkeerstechniek`;
       const needsSetup = !authConfig.isPaired && isLoopback(req);
+      const otpauthUrl = `otpauth://totp/RM%20Verkeerstechniek:${user.phone}?secret=${user.totpSecret}&issuer=RM%20Verkeerstechniek`;
+      const needsSetup = !user.isPaired;
       const qrDataUrl = needsSetup ? await QRCode.toDataURL(otpauthUrl, { width: 200, margin: 1 }) : null;
 
       return sendJson(res, 200, {
         ok: true,
-        phone: ALLOWED_PHONE,
-        isPaired: authConfig.isPaired,
+        phone: user.phone,
+        name: user.name,
+        isPaired: user.isPaired,
         qrDataUrl,
-        manualSecret: needsSetup ? authConfig.totpSecret : null
+        manualSecret: needsSetup ? user.totpSecret : null
       });
     } catch (err) {
       return sendJson(res, 400, { ok: false, error: err.message });
@@ -271,7 +279,8 @@ const server = http.createServer(async (req, res) => {
   if (urlPath === '/api/auth/verify' && req.method === 'POST') {
     try {
       const { phone, code } = await readJsonBody(req);
-      if (normalizeDutchPhone(phone) !== ALLOWED_PHONE) {
+      const user = db.getUserByPhone(phone);
+      if (!user || !user.active) {
         return sendJson(res, 403, { ok: false, error: 'Niet geautoriseerd telefoonnummer.' });
       }
       if (otpBlocked(req)) {
@@ -279,6 +288,7 @@ const server = http.createServer(async (req, res) => {
       }
       if (!verifyTotp(authConfig.totpSecret, code)) {
         otpFailed(req);
+      if (!verifyTotp(user.totpSecret, code)) {
         return sendJson(res, 401, {
           ok: false,
           error: 'Ongeldige 6-cijferige code. Controleer je Authenticator-app.'
@@ -286,20 +296,27 @@ const server = http.createServer(async (req, res) => {
       }
       otpSucceeded(req);
 
-      if (!authConfig.isPaired) {
-        authConfig.isPaired = true;
-        saveAuthConfig(authConfig);
-      }
-
-      const sessionToken = signSession(ALLOWED_PHONE);
+      db.markUserPairedAndLogin(user.phone);
+      db.logAudit({
+        actorPhone: user.phone,
+        actorName: user.name,
+        action: 'LOGIN',
+        details: `Ingelogd via Authenticator SSO (${user.role})`
+      });
+      const sessionToken = signSession(user.phone);
       return sendJson(
         res,
         200,
-        { ok: true, phone: ALLOWED_PHONE },
+        { ok: true, phone: user.phone, name: user.name, role: user.role },
         {
-          'Set-Cookie': `${SESSION_COOKIE}=${sessionToken}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${Math.floor(
-            SESSION_TTL_MS / 1000
-          )}`
+          'Set-Cookie': [
+            `${SESSION_COOKIE}=${sessionToken}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${Math.floor(
+              SESSION_TTL_MS / 1000
+            )}`,
+            `${REMEMBER_PHONE_COOKIE}=${encodeURIComponent(
+              user.phone
+            )}; SameSite=Lax; Path=/; Max-Age=${REMEMBER_PHONE_TTL_SEC}`
+          ]
         }
       );
     } catch (err) {
@@ -373,6 +390,274 @@ const server = http.createServer(async (req, res) => {
   const filePath = path.normalize(path.join(__dirname, safePath));
   if ((filePath !== __dirname && !filePath.startsWith(__dirname + path.sep)) ||
       filePath.endsWith('.auth-config.json') || filePath.includes(path.sep + '.git' + path.sep)) {
+  // Admin API: Telefoonnummers & gebruikers beheren
+  if (urlPath === '/api/admin/users' && req.method === 'GET') {
+    const session = parseSessionFromReq(req);
+    if (!session) return sendJson(res, 401, { error: 'Inloggen vereist.' });
+    if (session.role !== 'admin') return sendJson(res, 403, { error: 'Alleen beheerders hebben toegang.' });
+    return sendJson(res, 200, { ok: true, users: db.listUsers() });
+  }
+
+  if (urlPath === '/api/admin/audit-logs' && req.method === 'GET') {
+    const session = parseSessionFromReq(req);
+    if (!session) return sendJson(res, 401, { error: 'Inloggen vereist.' });
+    if (session.role !== 'admin') return sendJson(res, 403, { error: 'Alleen beheerders hebben toegang.' });
+    return sendJson(res, 200, { ok: true, logs: db.listAuditLogs(100) });
+  }
+
+  if (urlPath === '/api/admin/users' && req.method === 'POST') {
+    const session = parseSessionFromReq(req);
+    if (!session) return sendJson(res, 401, { error: 'Inloggen vereist.' });
+    if (session.role !== 'admin') return sendJson(res, 403, { error: 'Alleen beheerders hebben toegang.' });
+    try {
+      const body = await readJsonBody(req);
+      const created = db.createUser({
+        phone: body.phone,
+        name: body.name,
+        role: body.role,
+        totpSecret: toBase32(crypto.randomBytes(20))
+      });
+      db.logAudit({
+        actorPhone: session.phone,
+        actorName: session.name,
+        action: 'USER_CREATED',
+        details: `Gebruiker ${created.phone} (${created.name}) toegevoegd met rol ${created.role}`
+      });
+      return sendJson(res, 201, { ok: true, user: created });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (urlPath.startsWith('/api/admin/users/') && urlPath.endsWith('/reset-totp') && req.method === 'POST') {
+    const session = parseSessionFromReq(req);
+    if (!session) return sendJson(res, 401, { error: 'Inloggen vereist.' });
+    if (session.role !== 'admin') return sendJson(res, 403, { error: 'Alleen beheerders hebben toegang.' });
+    try {
+      const targetPhone = decodeURIComponent(
+        urlPath.slice('/api/admin/users/'.length, -'/reset-totp'.length)
+      );
+      const updated = db.resetUserTotp(targetPhone, toBase32(crypto.randomBytes(20)));
+      db.logAudit({
+        actorPhone: session.phone,
+        actorName: session.name,
+        action: 'USER_QR_RESET',
+        details: `Authenticator QR gereset voor ${updated.phone}`
+      });
+      return sendJson(res, 200, { ok: true, ...updated });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (urlPath.startsWith('/api/admin/users/') && req.method === 'PUT') {
+    const session = parseSessionFromReq(req);
+    if (!session) return sendJson(res, 401, { error: 'Inloggen vereist.' });
+    if (session.role !== 'admin') return sendJson(res, 403, { error: 'Alleen beheerders hebben toegang.' });
+    try {
+      const targetPhone = normalizeDutchPhone(decodeURIComponent(urlPath.slice('/api/admin/users/'.length)));
+      const body = await readJsonBody(req);
+      if (targetPhone === session.phone && (body.active === false || (body.role && body.role !== 'admin'))) {
+        return sendJson(res, 400, { ok: false, error: 'Je kunt je eigen beheerdersaccount niet blokkeren of degraderen.' });
+      }
+      const updated = db.updateUser(targetPhone, body);
+      db.logAudit({
+        actorPhone: session.phone,
+        actorName: session.name,
+        action: 'USER_UPDATED',
+        details: `Gebruiker ${updated.phone} bijgewerkt (naam: ${updated.name}, rol: ${updated.role}, actief: ${updated.active ? 'ja' : 'nee'})`
+      });
+      return sendJson(res, 200, { ok: true, user: updated });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  if (urlPath.startsWith('/api/admin/users/') && req.method === 'DELETE') {
+    const session = parseSessionFromReq(req);
+    if (!session) return sendJson(res, 401, { error: 'Inloggen vereist.' });
+    if (session.role !== 'admin') return sendJson(res, 403, { error: 'Alleen beheerders hebben toegang.' });
+    try {
+      const targetPhone = normalizeDutchPhone(decodeURIComponent(urlPath.slice('/api/admin/users/'.length)));
+      if (targetPhone === session.phone) {
+        return sendJson(res, 400, { ok: false, error: 'Je kunt je eigen account niet verwijderen.' });
+      }
+      const result = db.deleteUser(targetPhone);
+      db.logAudit({
+        actorPhone: session.phone,
+        actorName: session.name,
+        action: 'USER_DELETED',
+        details: `Gebruiker ${targetPhone} verwijderd`
+      });
+      return sendJson(res, 200, { ok: true, ...result });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  // SQLite Data API (beveiligd achter SSO-sessie)
+  if (urlPath === '/api/data' && req.method === 'GET') {
+    const session = parseSessionFromReq(req);
+    if (!session) return sendJson(res, 401, { error: 'Inloggen vereist.' });
+    return sendJson(res, 200, db.getAllData());
+  }
+
+  if (urlPath === '/api/import' && req.method === 'POST') {
+    const session = parseSessionFromReq(req);
+    if (!session) return sendJson(res, 401, { error: 'Inloggen vereist.' });
+    if (session.role === 'viewer') return sendJson(res, 403, { ok: false, error: 'Alleen-lezen accounts mogen geen gegevens importeren.' });
+    try {
+      const payload = await readJsonBody(req, 10 * 1024 * 1024);
+      const result = db.importBulk(payload);
+      db.logAudit({
+        actorPhone: session.phone,
+        actorName: session.name,
+        action: 'EXCEL_IMPORT',
+        details: `Excel geïmporteerd (${result.projectsCount} projecten, ${result.trackersCount} trackers)`
+      });
+      return sendJson(res, 200, { ok: true, ...result });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  // US-01: Project aanmaken
+  if (urlPath === '/api/projects' && req.method === 'POST') {
+    const session = parseSessionFromReq(req);
+    if (!session) return sendJson(res, 401, { error: 'Inloggen vereist.' });
+    if (session.role === 'viewer') return sendJson(res, 403, { ok: false, error: 'Alleen-lezen accounts mogen geen projecten aanmaken.' });
+    try {
+      const body = await readJsonBody(req);
+      const created = db.createProject(body);
+      db.logAudit({
+        actorPhone: session.phone,
+        actorName: session.name,
+        action: 'PROJECT_CREATED',
+        details: `Project ${created.project} (${created.projectNumber}) aangemaakt`
+      });
+      return sendJson(res, 201, { ok: true, project: created });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  // US-03: Project bijwerken / afronden
+  if (urlPath.startsWith('/api/projects/') && req.method === 'PUT') {
+    const session = parseSessionFromReq(req);
+    if (!session) return sendJson(res, 401, { error: 'Inloggen vereist.' });
+    if (session.role === 'viewer') return sendJson(res, 403, { ok: false, error: 'Alleen-lezen accounts mogen geen projecten wijzigen.' });
+    try {
+      const projectNumber = decodeURIComponent(urlPath.slice('/api/projects/'.length));
+      const body = await readJsonBody(req);
+      const updated = db.updateProject(projectNumber, body);
+      db.logAudit({
+        actorPhone: session.phone,
+        actorName: session.name,
+        action: 'PROJECT_UPDATED',
+        details: `Project ${updated.project} (${updated.projectNumber}) bijgewerkt — status: ${updated.status}`
+      });
+      return sendJson(res, 200, { ok: true, project: updated });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  // US-02: Materiaal + GPS-tracker registreren
+  if (urlPath === '/api/trackers' && req.method === 'POST') {
+    const session = parseSessionFromReq(req);
+    if (!session) return sendJson(res, 401, { error: 'Inloggen vereist.' });
+    if (session.role === 'viewer') return sendJson(res, 403, { ok: false, error: 'Alleen-lezen accounts mogen geen materialen toevoegen.' });
+    try {
+      const body = await readJsonBody(req);
+      const created = db.createTracker(body);
+      db.logAudit({
+        actorPhone: session.phone,
+        actorName: session.name,
+        action: 'TRACKER_CREATED',
+        details: `Materiaal ${created.materiaal} (${created.devEui}) geregistreerd${created.project ? ` op ${created.project}` : ''}`
+      });
+      return sendJson(res, 201, { ok: true, tracker: created });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  // US-03: Materiaal koppelen, ontkoppelen of overplaatsen
+  if (urlPath.startsWith('/api/trackers/') && urlPath.endsWith('/assign') && req.method === 'POST') {
+    const session = parseSessionFromReq(req);
+    if (!session) return sendJson(res, 401, { error: 'Inloggen vereist.' });
+    if (session.role === 'viewer') return sendJson(res, 403, { ok: false, error: 'Alleen-lezen accounts mogen geen materialen verplaatsen.' });
+    try {
+      const trackerId = decodeURIComponent(
+        urlPath.slice('/api/trackers/'.length, -'/assign'.length)
+      );
+      const body = await readJsonBody(req);
+      const updated = db.assignTrackerToProject(trackerId, body.project || null, body.note || 'Bijgewerkt');
+      db.logAudit({
+        actorPhone: session.phone,
+        actorName: session.name,
+        action: 'TRACKER_ASSIGNED',
+        details: `Materiaal ${trackerId} ${updated.project ? `gekoppeld aan ${updated.project}` : 'ontkoppeld'}`
+      });
+      return sendJson(res, 200, { ok: true, ...updated });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  // LoRaWAN Webhook (ondersteunt zowel JSON als TTN v3 10-byte base64 payload)
+  if (urlPath === '/api/lorawan/uplink' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req, 64 * 1024);
+      const devEui = body.devEui || body?.end_device_ids?.dev_eui;
+      let lat = body.lat;
+      let lon = body.lon;
+      let batterijPct = body.batterijPct;
+
+      const frmPayload = body?.uplink_message?.frm_payload;
+      if (frmPayload && (lat == null || lon == null)) {
+        const buf = Buffer.from(frmPayload, 'base64');
+        if (buf.length >= 9) {
+          const rawLat = buf.readInt32BE(0) / 1e6;
+          const rawLon = buf.readInt32BE(4) / 1e6;
+          if (!(rawLat === 0 && rawLon === 0)) {
+            lat = rawLat;
+            lon = rawLon;
+          }
+          batterijPct = buf.readUInt8(8);
+        }
+      }
+
+      const saved = db.recordUplink({
+        devEui,
+        lat,
+        lon,
+        batterijPct,
+        batterijSpanning: body.batterijSpanning,
+        locatieNaam: body.locatieNaam
+      });
+      return sendJson(res, 200, { ok: true, ...saved });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
+  // Bescherm het Excel-databestand achter de SSO-sessie
+  if (urlPath === '/data/trackers.xlsx') {
+    const session = parseSessionFromReq(req);
+    if (!session) {
+      return sendJson(res, 401, { error: 'Inloggen vereist om trackerdata te openen.' });
+    }
+  }
+
+  // Statische bestanden serveren (blokkeer config & SQLite databasebestanden)
+  const safePath = urlPath === '/' ? '/index.html' : urlPath;
+  const filePath = path.normalize(path.join(__dirname, safePath));
+  if (
+    !filePath.startsWith(__dirname) ||
+    filePath.endsWith('.auth-config.json') ||
+    filePath.includes('.db')
+  ) {
     res.writeHead(403);
     return res.end('Forbidden');
   }
