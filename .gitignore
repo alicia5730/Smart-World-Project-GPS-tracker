@@ -247,3 +247,6 @@ Hardware/data/*.db*
 
 # Local display firmware OTAA credentials (never commit)
 Hardware/sketch_nov10a/RM_GPS_TTN_Display/keys.h
+
+# Local recovery snapshots stay on disk, never commit them
+dashboard-demo/data-backup*/
