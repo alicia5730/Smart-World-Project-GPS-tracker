@@ -28,7 +28,8 @@ class TFTContractTests(unittest.TestCase):
         self.assertIn("Get-Content -LiteralPath $target -Raw", helper)
         self.assertIn("waarde verborgen", helper)
         self.assertTrue((DIR / "keys.example.h").is_file())
-        self.assertFalse((DIR / "keys.h").is_file())
+        ignore = (DIR.parents[2] / ".gitignore").read_text(encoding="utf-8")
+        self.assertIn("RM_GPS_TTN_Display/keys.h", ignore)
 
     def test_backend_contract_and_no_false_delivery(self):
         self.assertIn("LoRaWAN.sendIfReady()", self.src)
