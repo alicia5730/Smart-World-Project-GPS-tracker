@@ -5,7 +5,8 @@
  * USB PROTOTYPE: continu sensor poll; beweging -> zo snel mogelijk TTN-v2
  * bericht (ook zonder GPS-fix). Na beweging volgt een GPS-update zodra een
  * nieuwe fix is verkregen en radio/TTN dit toelaten. Zonder beweging iedere
- * 12 uur een periodiek rapport. TTN FPort 2; 18-byte binaire payload.
+ * 12 uur een periodiek rapport, ONAFHANKELIJK van beweging.
+ * TTN FPort 2; 18-byte binaire payload inclusief ruwe batterijspanning.
  *
  * Belangrijk: USB_TESTMODUS=false heeft GEEN beweging-detectie in slaapstand.
  * Voor productie zijn LIS2DW12 INT1 + ESP32 wake/power budget nodig.
@@ -52,6 +53,7 @@ static const bool GPS_DIAG_TFT_OFF = false;
 // the first uplink/request have settled. The screen SPI may disrupt SX1262 RX.
 static const bool TFT_START_AFTER_JOIN = true;
 static const uint32_t TFT_POST_JOIN_DELAY_MS = 15000UL;
+// 2 geplande berichten per 24 uur; beweging reset de timer NIET.
 static const uint32_t REPORT_12H = 12UL * 60UL * 60UL * 1000UL;
 static const uint32_t GPS_WAIT_MAX = 180000UL;
 static const uint32_t FOLLOWUP_MIN_GAP = 180000UL;  // afzonderlijke GPS-follow-up
@@ -80,19 +82,19 @@ uint8_t lisAddress = 0x19;
 bool sensorOK = false, prevSample = false, motionActive = false;
 bool movementPending = false, gpsFollowupPending = false;
 bool firstReport = true, gpsWaitActive = false;
-bool periodicDue = false;
+bool periodicDue = false, immediateSendRequested = false;
 bool lastFixState = false;
 uint8_t reasonToSend = 3, moveSamples = 0, sensorFailures = 0;
 int16_t oldX = 0, oldY = 0, oldZ = 0;
 uint32_t lastMotionAt = 0, movementDetectedAt = 0, lastSampleAt = 0, lastRecoveryAt = 0;
-uint32_t lastSendAt = 0, lastValidGpsAt = 0, gpsFollowupAfter = 0;
+uint32_t lastSendAt = 0, lastPeriodicAt = 0, lastValidGpsAt = 0, gpsFollowupAfter = 0;
 uint32_t gpsWaitAt = 0, lastNoticeAt = 0, lastFixNoticeAt = 0;
 uint32_t lastSensorEventLogAt = 0;
 bool hasSentAny = false;
 // Local TFT overview and diagnostics: never claim TTN/database delivery from Tx request.
 HT_st7735 display;
 bool ttnConfigOK = false, buttonDownBefore = false;
-uint8_t screenPage = 0, lastTxReason = 0, cachedBatteryPercent = 0;
+uint8_t screenPage = 0, lastTxReason = 0;
 uint16_t cachedBatteryMv = 0;
 uint32_t lastScreenAt = 0, lastPageAt = 0, lastButtonAt = 0;
 uint32_t lastBatteryRead = 0, lastOverviewLog = 0, txRequestCount = 0;
@@ -249,14 +251,28 @@ uint32_t gpsUtc() {
   return epoch > 0 && uint64_t(epoch) <= UINT32_MAX ? uint32_t(epoch) : 0;
 }
 uint16_t batteryMv() {
-  // Waarde is alleen ruwe ADC-indicatie; zonder Li-ion batterij of kalibratie
-  // mag het dashboard hier GEEN percentage/restduur aan verbinden.
+  // Heltec V1.1: GPIO2 schakelt de spanningsdeler, GPIO1 leest VBAT.
+  // Een mediaan van 5 ADC-samples dempt uitschieters; NIET GEKALIBREERD.
   pinMode(BAT_ENABLE, OUTPUT);
   digitalWrite(BAT_ENABLE, HIGH);
   delay(15);
   analogSetPinAttenuation(BAT_READ, ADC_11db);
-  uint32_t mV = uint32_t(lroundf(float(analogReadMilliVolts(BAT_READ)) * 4.9f));
+  uint16_t samples[5];
+  for (uint8_t i = 0; i < 5; ++i) {
+    samples[i] = uint16_t(analogReadMilliVolts(BAT_READ));
+    delay(2);
+  }
   digitalWrite(BAT_ENABLE, LOW);
+  for (uint8_t i = 1; i < 5; ++i) {
+    uint16_t value = samples[i];
+    int8_t j = int8_t(i) - 1;
+    while (j >= 0 && samples[j] > value) {
+      samples[j + 1] = samples[j];
+      --j;
+    }
+    samples[j + 1] = value;
+  }
+  uint32_t mV = uint32_t(lroundf(float(samples[2]) * 4.9f));
   return mV >= 2500 && mV <= 4400 ? uint16_t(mV) : 0;
 }
 bool joined() {
@@ -280,30 +296,17 @@ bool buildFrame(uint8_t reason) {
 void requestImmediateSend(uint8_t reason) {
   // LoRaMAC gebruikt dezelfde timer voor de volgende geplande uitzending.
   TimerStop(&TxNextPacketTimer);
+  immediateSendRequested = true;
   reasonToSend = reason;
   gpsWaitActive = false;
   deviceState = DEVICE_STATE_SEND;
-}
-
-uint8_t estimateBatteryPercent(uint16_t mV) {
-  // Rough voltage-based 1S Li-ion/LiPo estimate, inaccurate while USB charging.
-  static const uint16_t volt[] = { 3300, 3500, 3600, 3700, 3750, 3800, 3850, 3900, 3950, 4000, 4100, 4200 };
-  static const uint8_t pct[] = { 0, 5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100 };
-  if (mV <= volt[0]) return 0;
-  for (uint8_t i = 1; i < 12; i++)
-    if (mV <= volt[i]) {
-      const uint16_t range = volt[i] - volt[i - 1];
-      return uint8_t(pct[i - 1] + ((uint32_t(mV - volt[i - 1]) * (pct[i] - pct[i - 1]) + range / 2) / range));
-    }
-  return 100;
 }
 
 void updateBatteryScreen() {
   const uint32_t now = millis();
   if (lastBatteryRead && uint32_t(now - lastBatteryRead) < BATTERY_REFRESH_MS) return;
   lastBatteryRead = now;
-  cachedBatteryMv = batteryMv();  // uses actual board ADC GPIO1 + enable GPIO2
-  cachedBatteryPercent = cachedBatteryMv ? estimateBatteryPercent(cachedBatteryMv) : 0;
+  cachedBatteryMv = batteryMv();  // ruwe mediane ADC-meting
 }
 
 void displayLine(uint8_t line, String s, uint16_t color = ST7735_WHITE) {
@@ -355,7 +358,7 @@ void drawOverview() {
     displayLine(2, String("GPS: ") + (fix ? "FIX OK" : "ZOEKEN"),
                 fix ? ST7735_GREEN : ST7735_YELLOW);
     displayLine(3, String("SATELLIETEN: ") + sat);
-    displayLine(4, cachedBatteryMv ? String("BAT: ") + cachedBatteryPercent + "% " + String(cachedBatteryMv / 1000.0f, 2) + "V"
+    displayLine(4, cachedBatteryMv ? String("BAT RUW: ") + String(cachedBatteryMv / 1000.0f, 2) + "V"
                                    : "BAT: ONBEKEND");
     displayLine(5, String("BEWEGING: ") + (motionActive ? "JA" : "NEE"));
     displayLine(6, String("TTN JOIN: ") + (!ttnConfigOK ? "GEEN KEYS" : (onlineJoined ? "JA" : "NEE")),
@@ -384,7 +387,7 @@ void drawOverview() {
     displayLine(0, "BAT / SENSOR 4-4", ST7735_CYAN);
     displayLine(1, cachedBatteryMv ? String("BAT: ") + String(cachedBatteryMv / 1000.0f, 3) + "V"
                                    : "BAT: ONBEKEND");
-    displayLine(2, cachedBatteryMv ? String("SCHATTING: ") + cachedBatteryPercent + "%" : "SCHATTING: --");
+    displayLine(2, "PERCENT: ONBEKEND");
     displayLine(3, "Li-ion 1S ADC", ST7735_YELLOW);
     displayLine(4, String("LIS2DW12: ") + (sensorOK ? "OK" : "GEEN"), sensorOK ? ST7735_GREEN : ST7735_RED);
     displayLine(5, String("BEWEGING: ") + (motionActive ? "JA" : "NEE"));
@@ -395,10 +398,10 @@ void drawOverview() {
 void serialOverview() {
   if (uint32_t(millis() - lastOverviewLog) < 15000) return;
   lastOverviewLog = millis();
-  Serial.printf("RM STATUS %s GPS=%s SAT=%lu BAT=%u mV (~%u%%) LIS=%s MOVE=%s TTN_JOIN=%s TX_REQUESTS=%lu DB=NIET_BEVESTIGD\n",
+  Serial.printf("RM STATUS %s GPS=%s SAT=%lu BAT_RUW=%u mV (ONGEKALIBREERD) LIS=%s MOVE=%s TTN_JOIN=%s TX_REQUESTS=%lu DB=NIET_BEVESTIGD\n",
                 TRACKER_NAME, gpsFresh() ? "FIX" : "ZOEKEN",
                 (unsigned long)(gps.satellites.isValid() ? gps.satellites.value() : 0),
-                unsigned(cachedBatteryMv), unsigned(cachedBatteryPercent),
+                unsigned(cachedBatteryMv),
                 sensorOK ? "OK" : "FOUT", motionActive ? "JA" : "NEE",
                 (ttnConfigOK && deviceState != DEVICE_STATE_INIT && joined()) ? "JA" : "NEE",
                 (unsigned long)txRequestCount);
@@ -527,6 +530,10 @@ void loop() {
     return;
   }  // screen/GPS work without keys.h
   uint32_t now = millis();
+  if (hasSentAny && !periodicDue && uint32_t(now - lastPeriodicAt) >= REPORT_12H) {
+    periodicDue = true;
+    Serial.println("PERIODIEK VERSCHULDIGD: 12 uur sinds vorige geplande rapport; beweging reset niet");
+  }
   switch (deviceState) {
     case DEVICE_STATE_INIT:
       LoRaWAN.init(loraWanClass, loraWanRegion);
@@ -537,6 +544,11 @@ void loop() {
       break;
     case DEVICE_STATE_SEND:
       {
+        // De LoRaMAC-timer kan ontwaken voor de geplande 12 uur.
+        if (hasSentAny && !immediateSendRequested && !periodicDue) {
+          deviceState = DEVICE_STATE_CYCLE;
+          break;
+        }
         if (!joined()) {
           // JOIN is nog bezig: nooit packet maken voordat TTN-sessie bestaat.
           Mcu.timerhandler();
@@ -598,12 +610,20 @@ void loop() {
         }
         Serial.printf("TTN MAC VERZENDAANVRAAG AANVAARD: reden=%u, GPS=%s (nog geen TTN ontvangstbewijs)\n",
                       reason, gpsFresh() ? "JA" : "NEE");
+        const bool firstAccepted = !hasSentAny;
         lastSendAt = millis();
         lastTxReason = reason;
         ++txRequestCount;
         hasSentAny = true;
         firstReport = false;
-        periodicDue = false;
+        // Eerste MAC-aanvaarde TX start het 12u-ankerpunt.
+        // Alleen een gepland rapport, niet een beweging, verzet dit tijdstip.
+        if (firstAccepted || (reason == 1 && periodicDue)) {
+          lastPeriodicAt = lastSendAt;
+          periodicDue = false;
+          Serial.println("12U PLANNING: volgende geplande locatie+batterijmelding over circa 12 uur");
+        }
+        immediateSendRequested = false;
         if (reason == 2) movementPending = false;
         // GPS-follow-up uitsluitend na een werkelijk nieuwe fix na beweging.
         // Direct motion alert is NIET hetzelfde als de latere eindpositie.
@@ -617,19 +637,24 @@ void loop() {
         break;
       }
     case DEVICE_STATE_CYCLE:
-      // Periodieke timer iedere 12 uur reset vanaf laatste verzendaanvraag.
-      LoRaWAN.cycle(REPORT_12H);
-      deviceState = DEVICE_STATE_SLEEP;
-      break;
+      {
+        // LoRaMAC slapen tot het onafhankelijke periodieke anker.
+        const uint32_t elapsed = uint32_t(millis() - lastPeriodicAt);
+        const uint32_t untilDue = periodicDue || elapsed >= REPORT_12H
+                                  ? RADIO_BUSY_GAP : REPORT_12H - elapsed;
+        LoRaWAN.cycle(untilDue);
+        deviceState = DEVICE_STATE_SLEEP;
+        break;
+      }
     case DEVICE_STATE_SLEEP:
       if (USB_TESTMODUS) {
         // Timer and IRQ were handled at the beginning of loop().
         bool followupReady = gpsFollowupPending && !motionActive && gpsFresh() && (lastValidGpsAt >= lastMotionAt) && hasSentAny && uint32_t(now - lastSendAt) >= FOLLOWUP_MIN_GAP;
-        if (joined() && (movementPending || followupReady)) {
+        if (joined() && (movementPending || periodicDue || followupReady)) {
           // Een GPS-follow-up is geen tweede bewegingsalarm.
           // Gebruik de bestaande locatie/periodiek-code (reden 1) voor follow-up.
           requestImmediateSend(movementPending ? 2 : 1);
-          if (followupReady && !movementPending)
+          if (followupReady && !movementPending && !periodicDue)
             Serial.println("Nieuwe GPS-fix na beweging: TTN locatie-follow-up");
         }
         delay(10);

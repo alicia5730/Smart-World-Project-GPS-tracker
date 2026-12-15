@@ -38,7 +38,7 @@ class TFTContractTests(unittest.TestCase):
                         main.index("pollGps();"))
         self.assertLess(main.index("Radio.IrqProcess();"),
                         main.index("drawOverview();"))
-        self.assertRegex(self.src, r"if\s*\(\s*joined\(\)\s*&&\s*\(\s*movementPending\s*\|\|\s*followupReady\s*\)\s*\)")
+        self.assertRegex(self.src, r"if\s*\(\s*joined\(\)\s*&&\s*\(\s*movementPending\s*\|\|\s*periodicDue\s*\|\|\s*followupReady\s*\)\s*\)")
         self.assertIn("static const uint32_t MOTION_REARM_IDLE = 30000UL;", self.src)
 
     def test_mac_busy_cannot_drop_motion_or_falsely_count_tx(self):
@@ -59,6 +59,18 @@ class TFTContractTests(unittest.TestCase):
         self.assertIn("TTN MAC BEZET/WEIGERT", self.src)
         self.assertIn("MAC_RETRY_GAP_MS = 3000UL", self.src)
         self.assertIn("DIAGNOSE BEWEGING -> MAC-AANVAARD", self.src)
+
+    def test_two_daily_reports_independent_of_motion(self):
+        # Contract: independent 12h clock must survive motion and follow-ups.
+        self.assertIn("REPORT_12H = 12UL * 60UL * 60UL * 1000UL;", self.src)
+        self.assertIn("now - lastPeriodicAt) >= REPORT_12H", self.src)
+        self.assertIn("if (firstAccepted || (reason == 1 && periodicDue))", self.src)
+        self.assertIn("LoRaWAN.cycle(untilDue);", self.src)
+        self.assertNotIn("LoRaWAN.cycle(REPORT_12H);", self.src)
+        self.assertIn("bool periodicDue = false, immediateSendRequested = false;", self.src)
+        self.assertIn("samples[2]", self.src)
+        self.assertIn('displayLine(2, "PERCENT: ONBEKEND");', self.src)
+        self.assertNotIn("cachedBatteryPercent", self.src)
 
     def test_tft_only_after_join_and_rx_safety(self):
         self.assertIn("static const bool TFT_START_AFTER_JOIN = true;", self.src)

@@ -638,7 +638,8 @@ function exportToCsv() {
     'Laatst bijgewerkt',
     'Batterij (%)',
     'Geschatte restduur (dagen)',
-    'Spanning (V)',
+    'Spanning (V) — ongekalibreerd',
+    'Batterijstatus (indicatief)',
     'Status',
     'Melding'
   ];
@@ -662,6 +663,7 @@ function exportToCsv() {
         t.batterijPct != null && Number.isFinite(Number(t.batterijPct)) ? Number(t.batterijPct) : '',
         t.batterijPct != null && Number.isFinite(Number(t.batterijPct)) ? estimateBatteryDays(Number(t.batterijPct)) : '',
         t.batterijSpanning != null && Number.isFinite(Number(t.batterijSpanning)) ? Number(t.batterijSpanning).toFixed(2).replace('.', ',') : '',
+        t.batterijStatus || 'Onbekend',
         (STATUS_META[t.status] || STATUS_META.ok).label,
         t.melding
       ]

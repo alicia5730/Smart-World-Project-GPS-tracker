@@ -17,10 +17,10 @@ The former TTN AppKey was exposed in public Git history; rotate it first.
 
 ## LCD 160x80: 4 live pages
 Automatic page change every 8 seconds, manual PRG/BOOT button GPIO0 press after boot.
-1. Overview: tracker label, GNSS fix, satellites, approximate battery, motion, TTN join, Tx requests.
+1. Overview: tracker label, GNSS fix, satellites, raw battery voltage, motion, TTN join, Tx requests.
 2. Coordinates: latitude, longitude, satellites, HDOP, speed, altitude, UTC.
 3. Network: TTN join, LoRa uplink REQUEST count/age/type; real reception UNKNOWN.
-4. Battery and LIS2DW12: millivolts, APPROXIMATE 1S Li-ion %, motion, NMEA count, uptime.
+4. Battery and LIS2DW12: raw millivolts, percentage UNKNOWN until calibration, motion, NMEA count, uptime.
 Serial Monitor 115200 baud also prints a summary every 15 seconds.
 RM_IDENTIFY yields RM_HELTEC_READY fw=v2 (compatible with existing dashboard).
 
@@ -34,9 +34,22 @@ tracker name/project/material is linked separately by DevEUI and not transmitted
 EU868, OTAA, FPort 2, 18-byte RM-GPS-v2 frame unchanged. reason=1 periodic or
 GPS follow-up, 2 motion, 3 startup. No TTN decoder or database migration.
 Motion requested as soon as the network permits, GPS location update after motion
-when new fix and duty-cycle allow; periodic report every 12 hours.
+when new fix and duty-cycle allow; 2 scheduled reports per 24 hours (~12h intervals)
+independent of movement, anchored to first MAC-accepted uplink after boot.
+After a reboot, the 12h anchor restarts. Not a fixed 08:00/20:00 clock.
 Radio send is asynchronous and unconfirmed: TX REQUEST is **not**
 proof that any gateway, TTN or the SQLite database received the message.
+
+## Current operational pipeline (Cloudflare)
+Heltec -> LoRaWAN gateway -> TTN application `rm-gps` -> Custom webhook
+`rm-gps-cloud` (Basic auth, JSON uplinks, path `/api/ttn/uplink`) ->
+Cloudflare Worker `rm-gps-tracker` -> D1 `rm-gps-cloud` -> secure dashboard.
+TTN webhook and Worker operate even with the laptop or browser turned off.
+Correct TTN URL path with NO trailing spaces. Battery raw volts and last contact
+are shown per tracker in the dashboard and the Excel-compatible CSV.
+
+The following old Python receiver instructions are legacy/local alternatives,
+not required for the currently deployed Cloudflare dashboard.
 
 ## Very important: laptop off vs browser closed
 Heltec -> LoRaWAN gateway -> The Things Network -> Python MQTT receiver
@@ -64,9 +77,11 @@ using a multimeter without shorting pins; inspect protection circuit/switch
 and solder joints. Stop immediately for heat, swelling or wrong polarity.
 Do NOT rely on battery-only operation until the physical power fault is fixed.
 
-The displayed percentage is an approximate voltage-table estimate for one
-3.7V nominal / 4.2V maximum Li-ion/LiPo cell at rest; charging over USB
-can distort it. It is not a calibrated coulomb counter or charging indicator.
+Firmware sends the median of 5 uncalibrated ADC samples as battery millivolts
+in EVERY existing v2 FPort 2 frame. TFT and Cloudflare dashboard no longer
+invent a battery percentage or remaining days. Charge/USB and absent batteries
+may distort readings; validate against a real cell and a multimeter before
+enabling calibrated low-battery warnings.
 
 USB_TESTMODUS=true: no deep sleep; TFT and GPS stay active and the LIS2DW12
 is polled. This is for USB test, NOT multi-month battery operation.
