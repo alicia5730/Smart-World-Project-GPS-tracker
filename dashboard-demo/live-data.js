@@ -311,11 +311,34 @@
       '<div class="detail-item-value">' + (Number.isFinite(t.batterijSpanning)
         ? t.batterijSpanning.toFixed(2) + ' V (ongekalibreerd)' : 'Onbekend') +
         '</div></div></div>',
-      '<div class="history-section"><div class="history-title">Recente GPS-locatiegeschiedenis</div>',
+      '<div class="history-section"><div class="history-title">Heltec-scherm (TTN)</div>',
+       '<p class="coords">Scherm standaard donker. Aan = 30 sec tonen; TTN Class A ontvangt het verzoek pas bij een volgende uplink.</p>',
+       '<button type="button" class="btn btn-secondary btn-sm" data-screen="on">Scherm 30 sec aan</button> ',
+       '<button type="button" class="btn btn-ghost btn-sm" data-screen="off">Scherm uit</button>',
+       '<p id="screen-feedback" class="coords" role="status" aria-live="polite">De huidige schermstand is onbekend.</p></div>',
+       '<div class="history-section"><div class="history-title">Recente GPS-locatiegeschiedenis</div>',
       '<ul class="history-list">' + history + '</ul></div>',
       '<button id="btn-focus-map" class="btn btn-secondary" type="button"' +
         (hasGps ? '' : ' disabled') + '>📍 Centreer kaart op dit materiaal &amp; spoor</button>'
     ].join('');
+
+    detailContent.querySelectorAll('[data-screen]').forEach(function (button) {
+      button.addEventListener('click', async function () {
+        const feedback = document.getElementById('screen-feedback'), enabled = button.dataset.screen === 'on';
+        button.disabled = true;
+        if(feedback) feedback.textContent = 'TTN-verzoek versturen…';
+        try {
+          const response = await fetch('/api/trackers/' + encodeURIComponent(t.devEui) + '/screen', {
+            method:'POST', credentials:'same-origin', headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({enabled:enabled})
+          });
+          const answer = await response.json();
+          if(!response.ok) throw new Error(answer.error || 'HTTP ' + response.status);
+          if(feedback) feedback.textContent = 'In TTN-wachtrij. Schermstand niet bevestigd; volgende uplink afwachten.';
+        } catch(e) { if(feedback) feedback.textContent = 'Niet ingepland: ' + e.message; }
+        finally { button.disabled = false; }
+      });
+    });
 
     const button = document.getElementById('btn-focus-map');
     button.addEventListener('click', function () {
