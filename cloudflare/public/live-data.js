@@ -77,6 +77,7 @@
     const item = {
       id: String(t.id || t.devEui || ''),
       devEui: String(t.devEui || ''),
+      deviceId: String(t.deviceId || ''),
       materiaal: String(t.materiaal || 'Niet gekoppeld'),
       type: String(t.type || 'Onbekend'),
       project: String(t.project || ''),
@@ -378,11 +379,41 @@
       '<div class="detail-item-value">' + (Number.isFinite(t.batterijSpanning)
         ? t.batterijSpanning.toFixed(2) + ' V (ongekalibreerd)' : 'Onbekend') +
         '</div></div></div>',
-      '<div class="history-section"><div class="history-title">Recente GPS-locatiegeschiedenis</div>',
+      '<div class="history-section"><div class="history-title">Heltec-scherm (TTN)</div>',
+       '<p class="coords">Standaard donker; 30 seconden tonen of uitzetten. TTN Class A ontvangt het verzoek pas na de volgende uplink.</p>',
+       '<button type="button" class="btn btn-secondary btn-sm" data-screen="on"' +
+         (t.deviceId ? '' : ' disabled') + '>Scherm 30 sec aan</button> ',
+       '<button type="button" class="btn btn-ghost btn-sm" data-screen="off"' +
+         (t.deviceId ? '' : ' disabled') + '>Scherm uit</button>',
+       '<p class="coords" id="screen-feedback" role="status" aria-live="polite">' +
+         (t.deviceId ? 'TTN-apparaat gekoppeld; actuele schermstand is onbekend.' : 'TTN device ID nog onbekend; eerst een uplink nodig.') + '</p></div>',
+       '<div class="history-section"><div class="history-title">Recente GPS-locatiegeschiedenis</div>',
       '<ul class="history-list">' + history + '</ul></div>',
       '<button id="btn-focus-map" class="btn btn-secondary" type="button"' +
         (hasGps ? '' : ' disabled') + '>📍 Centreer kaart op dit materiaal &amp; spoor</button>'
     ].join('');
+
+    // Dit is een wachtrijverzoek, geen terugmelding van de fysieke schermstand.
+    detailContent.querySelectorAll('[data-screen]').forEach(function (button) {
+      button.addEventListener('click', async function () {
+        const feedback = document.getElementById('screen-feedback');
+        const enabled = button.dataset.screen === 'on';
+        button.disabled = true;
+        if(feedback) feedback.textContent = 'TTN-verzoek versturen…';
+        try {
+          const response = await fetch('/api/trackers/' + encodeURIComponent(t.devEui) + '/screen', {
+            method:'POST', credentials:'same-origin',
+            headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({enabled:enabled})
+          });
+          const answer = await response.json();
+          if(!response.ok) throw new Error(answer.error || 'HTTP ' + response.status);
+          if(feedback) feedback.textContent = 'In TTN-wachtrij. Schermstand niet bevestigd; volgende uplink afwachten.';
+        } catch(e) {
+          if(feedback) feedback.textContent = 'Niet ingepland: ' + e.message;
+        } finally { button.disabled = false; }
+      });
+    });
 
     const button = document.getElementById('btn-focus-map');
     button.addEventListener('click', function () {
