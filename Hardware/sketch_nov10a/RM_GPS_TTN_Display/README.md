@@ -16,7 +16,7 @@ then fill your own ROTATED TTN DevEUI, JoinEUI and AppKey. NEVER commit keys.h.
 The former TTN AppKey was exposed in public Git history; rotate it first.
 
 ## LCD 160x80: 4 live pages
-Automatic page change every 8 seconds, manual PRG/BOOT button GPIO0 press after boot.
+When the screen is visible, pages change every 8 seconds; PRG/BOOT cycles pages.
 1. Overview: tracker label, GNSS fix, satellites, raw battery voltage, motion, TTN join, Tx requests.
 2. Coordinates: latitude, longitude, satellites, HDOP, speed, altitude, UTC.
 3. Network: TTN join, LoRa uplink REQUEST count/age/type; real reception UNKNOWN.
@@ -29,6 +29,24 @@ LIS2DW12 is I2C SDA4 / SCL5 (address 0x18/0x19).
 Battery uses ADC GPIO1, voltage divider enable GPIO2.
 TRACKER_NAME in the sketch is the physical screen label; the dashboard
 tracker name/project/material is linked separately by DevEUI and not transmitted.
+
+## Display op aanvraag (batterijbesparing)
+
+De vier bestaande pagina's en alle Serial-diagnose blijven bestaan, maar het TFT
+staat na opstarten standaard donker. Druk kort op BOOT/PRG (na boot) om het scherm
+30 seconden te tonen; druk opnieuw om van pagina te wisselen. Ook via het
+dashboard kun je per tracker **30 sec aan** of **uit** aanvragen.
+
+De schermcommando's zijn TTN downlinks op **FPort 3**:
+`D1 01` = 30 sec tonen; `D1 00` = uit. De bestaande GPS-uplink blijft
+**FPort 2 / 18 bytes**. Een Class A-downlink komt pas bij de **volgende uplink**
+aan, niet direct. In het dashboard staat daarom uitsluitend "in TTN-wachtrij",
+nooit een fictieve bevestiging van de fysieke schermstand.
+
+**Heltec V1.1:** GPIO21 is alleen TFT-backlight (active HIGH), GPIO3 voedt
+TFT **én GPS**. GPIO3 blijft HIGH. GPS/motion/TTN blijven werken met donker
+scherm. Dit is een USB-testprototype (`USB_TESTMODUS=true`): echte diepe
+slaap en batterijlevensduur zijn nog **niet** getest of geoptimaliseerd.
 
 ## Existing TTN protocol preserved
 EU868, OTAA, FPort 2, 18-byte RM-GPS-v2 frame unchanged. reason=1 periodic or
