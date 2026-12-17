@@ -25,7 +25,14 @@
   openLink.className = 'btn btn-secondary btn-sm';
   openLink.textContent = 'Tracker toevoegen';
   openLink.style.marginLeft = '10px';
-  openLink.addEventListener('click', () => openButton.click());
+  openLink.addEventListener('click', () => {
+    if (!active) return;
+    const modal = document.getElementById('tracker-create-modal');
+    // Do not reset the form if the user is already registering this device.
+    if (!modal || modal.classList.contains('hidden')) openButton.click();
+    if (modal) modal.classList.remove('hidden');
+    if (formEui) formEui.focus();
+  });
   banner.append(message, openLink);
   openButton.parentElement.appendChild(banner);
 
@@ -102,12 +109,12 @@
         setStatus('Heltec met RM v2-firmware herkend! Voer zelf de DevEUI in en kies het materiaal en project.');
         notify('Nieuwe Heltec-tracker via USB herkend. Vul de DevEUI in om hem te registreren.');
         lastReportedPort = port;
-        formEui.focus();
+        if (formEui) formEui.focus();
         return true;
       }
       if (!quiet) {
         if (sawOldFirmwareLog) {
-          setStatus('USB is verbonden, maar de Heltec draait de oudere GPS-firmware. Upload RM_GPS_TTN.ino uit de nieuwe branch en probeer opnieuw.');
+          setStatus('USB is verbonden, maar de Heltec draait de oudere GPS-firmware. Upload RM_GPS_TTN_Display.ino uit main en probeer opnieuw.');
         } else if (sawV2FirmwareLog) {
           setStatus('RM v2-logs ontvangen, maar geen RM_IDENTIFY-antwoord. Controleer of de nieuwste firmware met USB-herkenning daadwerkelijk is geüpload.');
         } else if (sawSerialOutput) {
@@ -204,7 +211,19 @@
         const description = document.createElement('span');
         description.textContent = ' — TTN-contact: ' +
           (t.laatstBijgewerkt ? new Date(t.laatstBijgewerkt).toLocaleString('nl-NL') : 'onbekend');
-        line.append(code, description);
+        const use = document.createElement('button');
+        use.type = 'button';
+        use.className = 'btn btn-secondary btn-sm';
+        use.textContent = 'Selecteer tracker';
+        use.addEventListener('click', () => {
+          if (!active || !formEui) return;
+          const modal = document.getElementById('tracker-create-modal');
+          if (!modal || modal.classList.contains('hidden')) openButton.click();
+          if (modal) modal.classList.remove('hidden');
+          formEui.value = t.devEui;
+          formEui.focus();
+        });
+        line.append(code, description, use);
         unknownList.appendChild(line);
       }
       if (rows.length > 50) {
