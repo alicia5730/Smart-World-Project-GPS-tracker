@@ -17,7 +17,7 @@ document.body.append(dialog);
 const form=dialog.querySelector('form'), el=n=>form.elements.namedItem(n), status=dialog.querySelector('[role=status]'), submit=form.querySelector('[type=submit]');
 const selections=n=>Array.from(el(n).selectedOptions,o=>o.value);
 function options(select,values){const old=new Set(Array.from(select.selectedOptions,o=>o.value));select.replaceChildren(...values.map(([value,label])=>{const o=new Option(label,value);o.selected=old.has(value);return o;}));}
-function available(){const p=selections('projects');return trackers.filter(t=>!p.length||p.includes(project(t)));}
+function available(source=trackers){const p=selections('projects');return source.filter(t=>!p.length||p.includes(project(t)));}
 function updateTrackers(){options(el('trackers'),available().map(t=>[t.devEui,t.id+' — '+t.materiaal+' — '+project(t)]));}
 el('projects').addEventListener('change',updateTrackers);
 el('period').addEventListener('change',()=>{dialog.querySelector('.rm-export-dates').hidden=el('period').value!=='custom';});
@@ -45,6 +45,7 @@ async function eventsFor(rows,range){
 function sheet(wb,name,headers,rows,meta){
  const ws=wb.addWorksheet(name,{properties:{tabColor:{argb:'FF'+palette[name]}},views:[{state:'frozen',ySplit:5}]});
  const count=headers.length;
+ if(!rows.length){rows=[[ 'Geen gegevens voor deze selectie' ]];}
  ws.mergeCells(1,1,1,count);ws.getCell('A1').value='RM VERKEERSTECHNIEK  |  '+name.toUpperCase();ws.getRow(1).height=31;
  ws.getCell('A1').font={name:'Calibri',size:17,bold:true,color:{argb:'FFFFFFFF'}};ws.getCell('A1').fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF'+palette[name]}};
  ws.mergeCells(2,1,2,count);ws.getCell('A2').value=meta;
@@ -103,9 +104,31 @@ form.addEventListener('submit',async e=>{
  if(!window.ExcelJS)throw Error('Excel-module kon niet worden geladen.');
  const chosen=new Set(Array.from(form.querySelectorAll('[name=category]:checked'),x=>x.value));
  if(!chosen.size)throw Error('Selecteer minstens één rapportonderdeel.');
- const range=period(), ts=selections('trackers');
- if(typeof window.rmLiveRefresh==='function')await window.rmLiveRefresh();
- const rows=available().filter(t=>(!ts.length||ts.includes(t.devEui))&&(!el('maintenanceOnly').checked||maintain(t))&&(!el('deviationsOnly').checked||deviation(t)));
+ const range=period(), ts=selections('trackers'), ps=selections('projects');
+ const response=await fetch('/api/trackers',{credentials:'same-origin',cache:'no-store'});
+ if(!response.ok)throw Error('Trackergegevens ophalen mislukt (HTTP '+response.status+'). Log zo nodig opnieuw in.');
+ const snapshot=await response.json();
+ if(!Array.isArray(snapshot.trackers)||!Array.isArray(snapshot.projects))throw Error('Ongeldige trackerrespons.');
+ if(!snapshot.trackers.length)throw Error('De database geeft 0 trackers terug. Controleer eerst de live gegevens en TTN-ontvangst.');
+ const projectMap=new Map(snapshot.projects.map(p=>[p.project,p]));
+ const numeric=v=>v==null||v===''||!Number.isFinite(Number(v))?null:Number(v);
+ const current=snapshot.trackers.map(raw=>{
+  const t={...raw,devEui:String(raw.devEui||'').toUpperCase(),lat:numeric(raw.lat),lon:numeric(raw.lon),batterijPct:numeric(raw.batterijPct),batterijSpanning:numeric(raw.batterijSpanning)};
+  const stamp=Date.parse(t.lastTtnContact),now=Date.now();
+  t.ttnHealth=!Number.isFinite(stamp)||stamp>now+300000?'unknown':now-stamp>30*3600000?'inactive':'active';
+  const p=projectMap.get(t.project);
+  t.afstandKm=null;t.outsideZoneMeters=null;t.geofenceAlert=false;
+  if(p&&t.lat!==null&&t.lon!==null&&Math.abs(t.lat)<=90&&Math.abs(t.lon)<=180&&!(t.lat===0&&t.lon===0)&&numeric(p.lat)!==null&&numeric(p.lon)!==null&&numeric(p.radiusKm)!==null){
+   t.afstandKm=haversineKm(Number(p.lat),Number(p.lon),t.lat,t.lon);
+   t.outsideZoneMeters=Math.round((t.afstandKm-Number(p.radiusKm))*1000);
+   t.geofenceAlert=t.outsideZoneMeters>10;
+  }
+  t.melding=t.geofenceAlert?'Buiten projectzone: '+t.outsideZoneMeters+' m':t.locatieNaam||'';
+  t.batterijStatus=t.batterijStatus||(t.batterijPct===null?'Onbekend':t.batterijPct<=10?'Kritiek':t.batterijPct<=20?'Laag':t.batterijPct<=50?'Matig':'Goed');
+  return t;
+ });
+ const rows=current.filter(t=>(!ps.length||ps.includes(project(t)))&&(!ts.length||ts.includes(t.devEui))&&(!el('maintenanceOnly').checked||maintain(t))&&(!el('deviationsOnly').checked||deviation(t)));
+ if(!rows.length)throw Error('Geen trackers voldoen aan de selectie ('+current.length+' beschikbaar). Wis project-/trackerfilters of vink onderhoud/afwijkingen uit.');
  const history=chosen.has('alerts')||chosen.has('gps')?await eventsFor(rows,range):[];
  const map=new Map(rows.map(t=>[t.devEui,t]));
  const wb=new ExcelJS.Workbook();wb.creator='RM Verkeerstechniek';wb.created=new Date();
