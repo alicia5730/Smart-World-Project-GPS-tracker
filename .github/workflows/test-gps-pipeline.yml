@@ -3,7 +3,7 @@ name: GPS pipeline tests
 on:
   push:
     branches:
-      - fix/gps-motion-ttn-pipeline
+      - main
   pull_request:
     paths:
       - 'Hardware/data/**'
@@ -35,6 +35,7 @@ jobs:
           node --check dashboard-demo/db.js
           node --check dashboard-demo/add-admin.js
           node --check dashboard-demo/tracker-usb.js
+          node --check dashboard-demo/export-center.js
           node --check dashboard-demo/migrate-legacy-db.js
       - name: Unified database integration test
         run: node --test dashboard-demo/test-integration.js
