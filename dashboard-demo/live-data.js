@@ -71,6 +71,8 @@
       lon: numeric(t.lon),
       laatstBijgewerkt: t.laatstBijgewerkt || null,
       laatsteGpsFix: t.laatsteGpsFix || null,
+      lastTtnContact: t.lastTtnContact || null,
+      batterijStatus: t.batterijStatus || (t.batterijPct == null ? 'Onbekend' : (Number(t.batterijPct)<=10?'Kritiek':Number(t.batterijPct)<=20?'Laag':Number(t.batterijPct)<=50?'Matig':'Goed')),
       batterijPct: numeric(t.batterijPct),
       batterijSpanning: numeric(t.batterijSpanning)
     };
@@ -89,13 +91,19 @@
     const now = referenceNowMs || Date.now();
     const project = PROJECTS[t.project];
     const contact = t.laatstBijgewerkt ? Date.parse(t.laatstBijgewerkt) : NaN;
-    const offline = !Number.isFinite(contact) || now - contact > 24 * 3600000;
+    const realContact = Date.parse(t.lastTtnContact);
+    t.ttnHealth = !Number.isFinite(realContact) || realContact > now + 300000 ? 'unknown' : now-realContact>30*3600000 ? 'inactive' : 'active';
+    const offline = t.ttnHealth !== 'active';
+    t.geofenceAlert = false;
+    t.outsideZoneMeters = null;
     t.afstandKm = null;
 
     if (project && coords(t) && Number.isFinite(project.lat) &&
         Number.isFinite(project.lon)) {
       t.afstandKm = haversineKm(project.lat, project.lon, t.lat, t.lon);
-      if (t.afstandKm > project.radiusKm) {
+      t.outsideZoneMeters = Math.round((t.afstandKm-project.radiusKm)*1000);
+      if (t.outsideZoneMeters > 10) {
+        t.geofenceAlert = true;
         t.status = 'moved';
         t.melding = 'Afwijkende locatie: ' + t.afstandKm.toFixed(1) +
           ' km van project ' + t.project + '.';
@@ -104,7 +112,7 @@
     }
     if (offline) {
       t.status = 'offline';
-      t.melding = 'Al langer dan 24 uur geen bericht via TTN ontvangen.';
+      t.melding = 'Geen geldig TTN-contact of langer dan 30 uur geen bericht ontvangen.';
       return t;
     }
     if (Number.isFinite(t.batterijPct) && t.batterijPct < 20) {
