@@ -647,7 +647,12 @@ function exportToCsv() {
     'Melding'
   ];
 
-  const escapeCsv = (val) => `"${String(val).replace(/"/g, '""')}"`;
+  // Voorkom dat Excel opmerkingen of materiaalnamen als formule uitvoert.
+  const escapeCsv = (val) => {
+    const value = String(val ?? '');
+    const safe = /^[\\s]*[=+@-]/.test(value) ? "'" + value : value;
+    return '"' + safe.replace(/"/g, '""') + '"';
+  };
 
   const lines = [
     headers.map(escapeCsv).join(';'),
@@ -831,6 +836,8 @@ async function loadWorkbookFromArrayBuffer(buffer) {
       devEui: String(r.devEui || ''),
       materiaal: String(r.materiaal || `Materiaal_${idx + 1}`),
       type: String(r.type || 'Bord'),
+      bordcode: String(r.bordcode || ''),
+      notes: r.notes == null ? undefined : String(r.notes),
       project: String(r.project || 'Onbekend'),
       locatieNaam: String(r.locatieNaam || 'Onbekend'),
       // Import mag geen live contact, GPS-fix of batterijstatus verzinnen.
