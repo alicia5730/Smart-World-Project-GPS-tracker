@@ -12,7 +12,7 @@ const deviation=t=>Boolean(t.geofenceAlert);
 const project=t=>t.project||'Niet toegewezen';
 const dialog=document.createElement('dialog');
 dialog.id='rm-export-dialog';
-dialog.innerHTML='<form class="rm-export-form"><h2>Excel exporteren</h2><p>RM Verkeerstechniek · Rapportcentrum</p><fieldset><legend>Rapportonderdelen</legend>'+categories.map(([id,label])=>'<label><input type="checkbox" name="category" value="'+id+'" checked> '+label+'</label>').join('')+'</fieldset><fieldset><legend>Projecten en trackers (meerdere mogelijk)</legend><label>Projecten <select name="projects" multiple size="5"></select></label><small>Geen selectie = alle projecten</small><label>Trackers <select name="trackers" multiple size="5"></select></label><small>Geen selectie = alle trackers. Beide filters worden gecombineerd.</small></fieldset><fieldset><legend>Filters en periode</legend><label><input type="checkbox" name="deviationsOnly"> Alleen afwijkende materialen</label><label><input type="checkbox" name="maintenanceOnly"> Alleen onderhoud nodig</label><label>Periode <select name="period"><option value="7">7 dagen</option><option value="30" selected>30 dagen</option><option value="90">90 dagen</option><option value="all">Alle beschikbare historie</option><option value="custom">Zelf kiezen</option></select></label><div class="rm-export-dates" hidden><label>Vanaf <input type="date" name="from"></label><label>Tot en met <input type="date" name="to"></label></div><small>Periode geldt voor historische meldingen en GPS. Materiaal, onderhoud en afwijkingen zijn actuele momentopnamen; projectfilter gebruikt huidige koppeling.</small></fieldset><fieldset><legend>Opmaak</legend><label><input type="checkbox" name="summary" checked> Overzicht en projecttotalen</label><label><input type="checkbox" name="graphs" checked> Grafieken en visuele statistieken</label></fieldset><p role="status" class="rm-export-status"></p><div class="rm-export-actions"><button type="button" class="btn btn-ghost" data-close>Annuleren</button><button type="submit" class="btn btn-excel">Download Excel (.xlsx)</button></div></form>';
+dialog.innerHTML='<form class="rm-export-form"><h2>Excel exporteren</h2><p>RM Verkeerstechniek · Rapportcentrum</p><fieldset><legend>Rapportonderdelen</legend>'+categories.map(([id,label])=>'<label><input type="checkbox" name="category" value="'+id+'" checked> '+label+'</label>').join('')+'</fieldset><fieldset><legend>Projecten en trackers (meerdere mogelijk)</legend><label>Projecten <select name="projects" multiple size="5"></select></label><small>Geen selectie = alle projecten</small><label>Trackers <select name="trackers" multiple size="5"></select></label><small>Geen selectie = alle trackers. Beide filters worden gecombineerd.</small></fieldset><fieldset><legend>Filters en periode</legend><label><input type="checkbox" name="deviationsOnly" checked> Alleen afwijkende materialen in tabblad Afwijkingen</label><label><input type="checkbox" name="maintenanceOnly" checked> Alleen onderhoudsgevallen in tabblad Onderhoud</label><label>Periode <select name="period"><option value="7">7 dagen</option><option value="30" selected>30 dagen</option><option value="90">90 dagen</option><option value="all">Alle beschikbare historie</option><option value="custom">Zelf kiezen</option></select></label><div class="rm-export-dates" hidden><label>Vanaf <input type="date" name="from"></label><label>Tot en met <input type="date" name="to"></label></div><small>De filters hierboven gelden uitsluitend voor hun eigen tabblad. Andere tabbladen behouden alle geselecteerde trackers. Periode geldt voor historische meldingen en GPS. Materiaal, onderhoud en afwijkingen zijn actuele momentopnamen; projectfilter gebruikt huidige koppeling.</small></fieldset><fieldset><legend>Opmaak</legend><label><input type="checkbox" name="summary" checked> Overzicht en projecttotalen</label><label><input type="checkbox" name="graphs" checked> Grafieken en visuele statistieken</label></fieldset><p role="status" class="rm-export-status"></p><div class="rm-export-actions"><button type="button" class="btn btn-ghost" data-close>Annuleren</button><button type="submit" class="btn btn-excel">Download Excel (.xlsx)</button></div></form>';
 document.body.append(dialog);
 const form=dialog.querySelector('form'), el=n=>form.elements.namedItem(n), status=dialog.querySelector('[role=status]'), submit=form.querySelector('[type=submit]');
 const selections=n=>Array.from(el(n).selectedOptions,o=>o.value);
@@ -42,10 +42,10 @@ async function eventsFor(rows,range){
  }while(cursor!==null);}
  return all.sort((a,b)=>a.received_at.localeCompare(b.received_at));
 }
-function sheet(wb,name,headers,rows,meta){
+function sheet(wb,name,headers,rows,meta,emptyMessage='Geen gegevens voor deze selectie'){
  const ws=wb.addWorksheet(name,{properties:{tabColor:{argb:'FF'+palette[name]}},views:[{state:'frozen',ySplit:5}]});
  const count=headers.length;
- if(!rows.length){rows=[[ 'Geen gegevens voor deze selectie' ]];}
+ if(!rows.length){rows=[[emptyMessage]];}
  ws.mergeCells(1,1,1,count);ws.getCell('A1').value='RM VERKEERSTECHNIEK  |  '+name.toUpperCase();ws.getRow(1).height=31;
  ws.getCell('A1').font={name:'Calibri',size:17,bold:true,color:{argb:'FFFFFFFF'}};ws.getCell('A1').fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF'+palette[name]}};
  ws.mergeCells(2,1,2,count);ws.getCell('A2').value=meta;
@@ -127,8 +127,8 @@ form.addEventListener('submit',async e=>{
   t.batterijStatus=t.batterijStatus||(t.batterijPct===null?'Onbekend':t.batterijPct<=10?'Kritiek':t.batterijPct<=20?'Laag':t.batterijPct<=50?'Matig':'Goed');
   return t;
  });
- const rows=current.filter(t=>(!ps.length||ps.includes(project(t)))&&(!ts.length||ts.includes(t.devEui))&&(!el('maintenanceOnly').checked||maintain(t))&&(!el('deviationsOnly').checked||deviation(t)));
- if(!rows.length)throw Error('Geen trackers voldoen aan de selectie ('+current.length+' beschikbaar). Wis project-/trackerfilters of vink onderhoud/afwijkingen uit.');
+ const rows=current.filter(t=>(!ps.length||ps.includes(project(t)))&&(!ts.length||ts.includes(t.devEui)));
+ if(!rows.length)throw Error('Geen trackers voldoen aan de selectie ('+current.length+' beschikbaar). Controleer de geselecteerde projecten en trackers.');
  const history=chosen.has('alerts')||chosen.has('gps')?await eventsFor(rows,range):[];
  const map=new Map(rows.map(t=>[t.devEui,t]));
  const wb=new ExcelJS.Workbook();wb.creator='RM Verkeerstechniek';wb.created=new Date();
@@ -143,8 +143,8 @@ form.addEventListener('submit',async e=>{
  const pt=sheet(wb,'Projecttotalen',['Project','Trackers','Actief','Onderhoud','Afwijkingen','Batterij onbekend'],totals,meta);
  if(totals.length){const rr=6+totals.length;pt.getCell('A'+rr).value='TOTAAL';for(const c of ['B','C','D','E','F'])pt.getCell(c+rr).value={formula:'SUM('+c+'6:'+c+(rr-1)+')'};pt.getRow(rr).font={bold:true};}
  }
- if(chosen.has('maintenance'))sheet(wb,'Onderhoud',[...cols,'TTN-status','Batterij (%) geschat','Spanning (V)','Actie','Laatste contact'],rows.filter(maintain).map(t=>[...base(t),health(t),t.batterijPct,t.batterijSpanning,action(t),dt(t.lastTtnContact)]),meta);
- if(chosen.has('deviations'))sheet(wb,'Afwijkingen',[...cols,'Status','Afstand (km)','Buiten zone (m)','Laatste GPS'],rows.filter(deviation).map(t=>[...base(t),'Buiten projectzone',t.afstandKm,t.outsideZoneMeters,dt(t.laatsteGpsFix)]),meta);
+ if(chosen.has('maintenance'))sheet(wb,'Onderhoud',[...cols,'TTN-status','Batterij (%) geschat','Spanning (V)','Actie','Laatste contact'],rows.filter(t=>!el('maintenanceOnly').checked||maintain(t)).map(t=>[...base(t),health(t),t.batterijPct,t.batterijSpanning,maintain(t)?action(t):'Geen onderhoudssignaal',dt(t.lastTtnContact)]),meta,'Geen onderhoudssignalen vastgesteld');
+ if(chosen.has('deviations'))sheet(wb,'Afwijkingen',[...cols,'Status','Afstand (km)','Buiten zone (m)','Laatste GPS'],rows.filter(t=>!el('deviationsOnly').checked||deviation(t)).map(t=>[...base(t),deviation(t)?'Buiten projectzone':Number.isFinite(t.afstandKm)&&t.project?'Binnen projectzone':'Onbekend / niet gekoppeld',t.afstandKm,Number.isFinite(t.outsideZoneMeters)?Math.max(0,t.outsideZoneMeters):null,dt(t.laatsteGpsFix)]),meta,'Geen afwijkingen vastgesteld');
  if(chosen.has('materials'))sheet(wb,'Materialen',[...cols,'Type','Locatie','Latitude','Longitude'],rows.map(t=>[...base(t),t.type,t.locatieNaam,t.lat,t.lon]),meta);
  if(chosen.has('trackers'))sheet(wb,'Trackers',[...cols,'TTN-status','Batterij (%) geschat','Spanning (V)','Batterijstatus','Laatste TTN-contact','Laatste GPS','Latitude','Longitude'],rows.map(t=>[...base(t),health(t),t.batterijPct,t.batterijSpanning,t.batterijStatus,dt(t.lastTtnContact),dt(t.laatsteGpsFix),t.lat,t.lon]),meta);
  if(chosen.has('alerts')){
