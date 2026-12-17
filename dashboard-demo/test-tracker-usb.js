@@ -10,7 +10,7 @@ function fakeElement() {
   return {
     handlers, disabled: false, textContent: '', style: {},
     className: '',
-    classList: { add() {}, remove() {} },
+    classList: { add() {}, remove() {}, contains() { return false; } },
     parentElement: { appendChild() {} },
     addEventListener(type, cb) { handlers[type] = cb; },
     append() {}, appendChild() {}, replaceChildren() {},
@@ -46,9 +46,10 @@ test('USB discovery retries identification after delayed ESP32 startup', async (
     },
     async close() { closed = true; }
   };
+  const created = [];
   const doc = {
     getElementById(id) { return nodes[id] || null; },
-    createElement() { return fakeElement(); }
+    createElement() { const node=fakeElement(); created.push(node); return node; }
   };
   const ctx = {
     document: doc,
@@ -69,6 +70,11 @@ test('USB discovery retries identification after delayed ESP32 startup', async (
   assert.ok(attempts >= 4, 'Must retry serial handshake until firmware answers');
   assert.match(nodes['usb-tracker-status'].textContent, /herkend/i);
   assert.equal(nodes['trk-create-deveui'].focused, true);
+  const shortcut=created.find(n=>n.textContent==='Tracker toevoegen');
+  let opened=false;
+  nodes['btn-new-tracker'].addEventListener('click',()=>{opened=true;});
+  shortcut.click();
+  assert.equal(opened,true,'USB notification opens registration');
   assert.equal(closed, true);
   assert.equal(nodes['btn-usb-identify'].disabled, false);
 });
