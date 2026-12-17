@@ -381,6 +381,14 @@
                 <button class="btn btn-ghost btn-sm" type="button" id="btn-ttn-unregistered">Bekijk ontvangen DevEUI's</button>
                 <div id="ttn-unregistered-list" class="coords" role="status" aria-live="polite"></div>
               </div>
+              <div class="form-field" style="grid-column:1 / -1;">
+                <label for="trk-create-materiaal">Materiaalnaam (optioneel)</label>
+                <input id="trk-create-materiaal" type="text" maxlength="200" placeholder="Automatisch op basis van type en ID" />
+              </div>
+              <div class="form-field" style="grid-column:1 / -1;">
+                <label for="trk-create-notes">Opmerkingen / extra informatie</label>
+                <textarea id="trk-create-notes" maxlength="2000" rows="3" placeholder="Bijzonderheden over dit materiaal"></textarea>
+              </div>
               <div class="form-field" style="grid-column: 1 / -1;">
                 <label for="trk-create-project">Toewijzen aan project</label>
                 <select id="trk-create-project">
@@ -392,6 +400,63 @@
           <div class="modal-footer">
             <button class="btn btn-ghost modal-close-btn" data-close="tracker-create-modal" type="button">Annuleren</button>
             <button class="btn btn-primary" type="submit">Materiaal registreren</button>
+          </div>
+        </form>
+      </div>
+    </div>
+
+
+    <!-- Tracker bewerken: wijzigingen blijven gekoppeld aan TTN-telemetrie en projecthistorie. -->
+    <div id="tracker-edit-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="trk-edit-title">
+      <div class="modal-backdrop"></div>
+      <div class="modal-panel modal-panel-lg">
+        <div class="modal-header">
+          <h3 id="trk-edit-title">Tracker / materiaal bewerken</h3>
+          <button class="btn-icon modal-close-btn" data-close="tracker-edit-modal" type="button" aria-label="Sluiten">✕</button>
+        </div>
+        <form id="tracker-edit-form">
+          <div class="modal-body">
+            <div id="trk-edit-error" class="login-alert error hidden" role="alert"></div>
+            <p class="card-subtitle">Wijzig alleen de DevEUI als je daadwerkelijk een andere tracker koppelt. GPS-metingen van het oude apparaat blijven bij zijn oorspronkelijke DevEUI.</p>
+            <div class="form-grid">
+              <div class="form-field">
+                <label for="trk-edit-id">Materiaalnummer / ID *</label>
+                <input id="trk-edit-id" type="text" maxlength="100" required />
+              </div>
+              <div class="form-field">
+                <label for="trk-edit-deveui">Tracker DevEUI (16 hex) *</label>
+                <input id="trk-edit-deveui" type="text" maxlength="23" required />
+              </div>
+              <div class="form-field" style="grid-column:1 / -1;">
+                <label for="trk-edit-materiaal">Materiaalnaam *</label>
+                <input id="trk-edit-materiaal" type="text" maxlength="200" required />
+              </div>
+              <div class="form-field">
+                <label for="trk-edit-type">Materiaaltype *</label>
+                <select id="trk-edit-type" required>
+                  <option value="Verkeersbord">Verkeersbord</option>
+                  <option value="Afzethek">Afzethek</option>
+                  <option value="Verkeersbaken">Verkeersbaken</option>
+                  <option value="Verkeerszuil">Verkeerszuil</option>
+                </select>
+              </div>
+              <div class="form-field">
+                <label for="trk-edit-bordcode">Bordcode</label>
+                <input id="trk-edit-bordcode" type="text" maxlength="40" placeholder="J16" />
+              </div>
+              <div class="form-field" style="grid-column:1 / -1;">
+                <label for="trk-edit-project">Project</label>
+                <select id="trk-edit-project"><option value="">Niet toegewezen</option></select>
+              </div>
+              <div class="form-field" style="grid-column:1 / -1;">
+                <label for="trk-edit-notes">Opmerkingen / extra informatie</label>
+                <textarea id="trk-edit-notes" maxlength="2000" rows="4" placeholder="Bijv. locatie op bouwplaats, contactpersoon of bijzonderheden"></textarea>
+              </div>
+            </div>
+          </div>
+          <div class="modal-footer">
+            <button class="btn btn-ghost modal-close-btn" data-close="tracker-edit-modal" type="button">Annuleren</button>
+            <button id="btn-save-tracker-edit" class="btn btn-primary" type="submit">Wijzigingen opslaan</button>
           </div>
         </form>
       </div>
