@@ -765,7 +765,7 @@ document.getElementById('btn-reset').addEventListener('click', () => {
   renderAll();
 });
 
-document.getElementById('btn-export').addEventListener('click', exportToCsv);
+// Excel export button is handled by export-center.js.
 
 const dataBanner = document.getElementById('data-status-banner');
 const excelFileInput = document.getElementById('excel-file-input');

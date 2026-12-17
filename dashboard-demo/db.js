@@ -209,8 +209,10 @@ function getLiveSnapshot() {
     'SELECT project_number AS projectNumber,project,plaats,lat,lon,radius_km AS radiusKm,status,created_at AS createdAt FROM projects ORDER BY project'
   ).all();
 
+  const lastContact = db.prepare('SELECT received_at FROM events WHERE dev_eui=? ORDER BY received_at DESC,id DESC LIMIT 1');
   const trackers = [...byEui.values()].map(t => ({
     ...t, devEui: normalizeDevEui(t.devEui),
+    lastTtnContact: lastContact.get(normalizeDevEui(t.devEui))?.received_at || null,
     id: t.id || 'TTN-' + normalizeDevEui(t.devEui),
     materiaal: t.materiaal || 'Niet gekoppeld',
     type: t.type || 'Onbekend',
@@ -671,7 +673,20 @@ function deleteUser(phone) {
   return { deleted: clean };
 }
 
+function getExportEvents(body) {
+  const euis=body.euis;
+  if(!Array.isArray(euis)||!euis.length||euis.length>100||euis.some(e=>typeof e!=='string'||!/^[A-F0-9]{16}$/.test(e)))throw new Error('Selecteer 1–100 geldige DevEUIs.');
+  const parse=v=>{if(typeof v!=='string'||!Number.isFinite(Date.parse(v)))throw new Error('Ongeldige periode.');return new Date(v).toISOString();};
+  const from=parse(body.from),to=parse(body.to),cursor=body.cursor??0;
+  if(from>=to||!Number.isSafeInteger(cursor)||cursor<0)throw new Error('Ongeldige periode of cursor.');
+  const marks=euis.map(()=>'?').join(',');
+  const rows=db.prepare(`SELECT id,dev_eui,received_at,gps_time,gps_valid,latitude,longitude,event_type,motion,battery_v,satellites FROM events WHERE dev_eui IN (${marks}) AND julianday(received_at)>=julianday(?) AND julianday(received_at)<julianday(?) AND id>? ORDER BY id LIMIT 1001`).all(...euis,from,to,cursor);
+  const events=rows.slice(0,1000);
+  return {events,nextCursor:rows.length>1000?events.at(-1).id:null};
+}
+
 module.exports = {
+  getExportEvents,
   DB_PATH,
   normalizeDutchPhone,
   ensureInitialAdmin,

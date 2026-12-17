@@ -373,6 +373,11 @@ const server = http.createServer(async (req, res) => {
     if (session.role === 'viewer') return sendJson(res, 403, { error: 'Alleen beheerders en medewerkers' });
     return sendJson(res, 200, { ok: true, trackers: db.getUnregisteredTrackers() });
   }
+  if (urlPath === '/api/export/events' && req.method === 'POST') {
+    if (!parseSessionFromReq(req)) return sendJson(res, 401, { error: 'Inloggen vereist' });
+    try { return sendJson(res, 200, db.getExportEvents(await readJsonBody(req))); }
+    catch (err) { return sendJson(res, 400, {error:err.message}); }
+  }
   if (urlPath === '/api/trackers' && req.method === 'GET') {
     if (!parseSessionFromReq(req)) return sendJson(res, 401, { error: 'Inloggen vereist' });
     return sendJson(res, 200, db.getLiveSnapshot());

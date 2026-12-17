@@ -12,6 +12,8 @@
 
   const historyCache = new Map();
   const historyLoading = new Set();
+  const historyVersions = new Map();
+  const historyVersion = t => JSON.stringify([t.lastTtnContact, t.laatsteGpsFix, t.lat, t.lon]);
   const markerById = new Map();
   const addressCache = new Map();
   const addressPending = new Map();
@@ -57,7 +59,7 @@
   }
 
   function batteryLabel(t) {
-    if (Number.isFinite(t.batterijPct)) return t.batterijPct + '%';
+    if (Number.isFinite(t.batterijPct)) return t.batterijPct + '% geschat';
     if (Number.isFinite(t.batterijSpanning))
       return t.batterijSpanning.toFixed(2) + ' V (ruw; % onbekend)';
     return 'Onbekend';
@@ -138,14 +140,15 @@
         : 'Al langer dan 30 uur geen TTN-bericht: tracker inactief of buiten bereik.';
       return t;
     }
-    // Heltec meet een ruwe, ongekalibreerde spanning, geen betrouwbaar percentage.
+    // Heltec meet ruwe spanning; percentage is een indicatieve schatting.
     // Waarschuw indicatief bij een lage spanning, zonder een batterijduur te verzinnen.
-    if (Number.isFinite(t.batterijPct) && t.batterijPct < 20) {
+    if (Number.isFinite(t.batterijPct) && t.batterijPct <= 20) {
       t.status = 'low_battery';
-      t.melding = 'Batterij bijna leeg (' + t.batterijPct + '%).';
+      t.melding = (t.batterijPct <= 10 ? 'Batterij kritiek' : 'Batterij bijna leeg') + ' (' + t.batterijPct + '% geschat; ongekalibreerd).';
       return t;
     }
-    if (t.batterijStatus && t.batterijStatus.indexOf('Lage spanningsmeting') === 0) {
+    if ((Number.isFinite(t.batterijSpanning) && t.batterijSpanning >= 2.5 && t.batterijSpanning <= 3.7) ||
+        (t.batterijStatus && t.batterijStatus.indexOf('Lage spanningsmeting') === 0)) {
       t.status = 'low_battery';
       t.melding = 'Lage batterijspanning gemeten (' +
         (Number.isFinite(t.batterijSpanning) ? t.batterijSpanning.toFixed(2) + ' V' : 'onbekend') +
@@ -295,7 +298,8 @@
 
   renderDetail = function () {
     const t = trackers.find(function (row) { return row.id === selectedId; });
-    if (t && t.devEui && !historyCache.has(t.devEui) && !historyLoading.has(t.devEui)) {
+    if (t && t.devEui && historyVersions.get(t.devEui) !== historyVersion(t) && !historyLoading.has(t.devEui)) {
+      const requestedVersion = historyVersion(t);
       historyLoading.add(t.devEui);
       fetch('/api/trackers/' + encodeURIComponent(t.devEui) + '/events?limit=100', {
         cache: 'no-store', credentials: 'same-origin'
@@ -305,6 +309,7 @@
       }).then(function (body) {
         const h = Array.isArray(body.history) ? body.history : [];
         historyCache.set(t.devEui, h);
+        historyVersions.set(t.devEui, requestedVersion);
         const current = trackers.find(function (row) { return row.devEui === t.devEui; });
         if (current) current.history = h;
         if (selectedId === t.id) { renderDetail(); renderHistoryOnMap(); }
@@ -573,7 +578,12 @@
     // minstens elke minuut, maar herteken niet 4.000 markers elke 20 seconden.
     const dataDigest = JSON.stringify([body.projects,body.trackers,body.movementAlerts,
       Math.floor(Date.now() / 60000)]);
-    if (dataDigest === lastDataDigest) return;
+    if (dataDigest === lastDataDigest) {
+      // Retry failed or superseded history requests on the next poll.
+      const selected = trackers.find(t => t.id === selectedId);
+      if (selected && historyVersions.get(selected.devEui) !== historyVersion(selected)) renderDetail();
+      return;
+    }
     lastDataDigest = dataDigest;
 
     PROJECTS = {};
