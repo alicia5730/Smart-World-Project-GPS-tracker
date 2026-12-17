@@ -2,7 +2,7 @@ name: Deploy GPS dashboard to Cloudflare
 on:
   push:
     branches:
-      - fix/gps-motion-ttn-pipeline
+      - main
     paths:
       - 'cloudflare/src/**'
       - 'cloudflare/public/**'
@@ -21,12 +21,13 @@ concurrency:
 
 jobs:
   deploy:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     env:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
     steps:
-      - name: Checkout the GPS Motion pipeline branch
+      - name: Checkout main
         uses: actions/checkout@v4
       - name: Require existing Cloudflare deployment credentials
         shell: bash
@@ -52,6 +53,10 @@ jobs:
           grep -Eq '^database_id = "[0-9a-f-]{36}"$' cloudflare/wrangler.toml
       - name: Run existing Worker regression tests
         run: npm test --prefix cloudflare
+      - name: Check dashboard syntax
+        run: |
+          node --check cloudflare/public/export-center.js
+          node --check cloudflare/public/tracker-usb.js
       - name: Validate SQL schemas locally only
         run: |
           python3 cloudflare/tests/test_schema.py
