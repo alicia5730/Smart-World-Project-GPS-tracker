@@ -650,7 +650,7 @@ function exportToCsv() {
   // Voorkom dat Excel opmerkingen of materiaalnamen als formule uitvoert.
   const escapeCsv = (val) => {
     const value = String(val ?? '');
-    const safe = /^[\\s]*[=+@-]/.test(value) ? "'" + value : value;
+    const safe = /^\s*[=+@-]/.test(value) ? "'" + value : value;
     return '"' + safe.replace(/"/g, '""') + '"';
   };
 
