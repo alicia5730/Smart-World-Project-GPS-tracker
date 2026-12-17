@@ -6,6 +6,11 @@ const STATUS_META = {
 };
 
 const PAGE_SIZE = 50;
+// Vrij bewerkbare namen en IDs mogen nooit als HTML worden geïnterpreteerd.
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (ch) =>
+    ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' })[ch]);
+}
 let PROJECTS = {};
 let trackers = [];
 let selectedId = null;
@@ -477,8 +482,8 @@ function renderDetail() {
       <div class="detail-title-with-icon">
         <img src="${getMaterialIconUrl(item)}" alt="${item.type}" class="detail-icon" />
         <div>
-          <h3 class="detail-title">${item.materiaal}</h3>
-          <div class="detail-sub">${item.type} · ${item.project || 'Niet toegewezen'}</div>
+          <h3 class="detail-title">${escapeHtml(item.materiaal)}</h3>
+          <div class="detail-sub">${escapeHtml(item.type)} · ${escapeHtml(item.project || 'Niet toegewezen')}</div>
         </div>
       </div>
       <span class="badge badge-${item.status}">${meta.label}</span>
@@ -491,7 +496,7 @@ function renderDetail() {
     <div class="detail-grid">
       <div class="detail-item">
         <div class="detail-item-label">Materiaal-ID / DevEUI</div>
-        <div class="detail-item-value">${item.id}<br/><small style="color:#64748b;">${item.devEui || '-'}</small></div>
+        <div class="detail-item-value">${escapeHtml(item.id)}<br/><small style="color:#64748b;">${escapeHtml(item.devEui || '-')}</small></div>
       </div>
       <div class="detail-item">
         <div class="detail-item-label">Afstand tot project</div>
@@ -527,11 +532,13 @@ function renderDetail() {
       <ul class="history-list">${assignHtml || '<li><span>Nog geen projectkoppelingen</span></li>'}</ul>
     </div>
 
+    ${item.registered && currentUser?.role !== 'viewer' ? '<button id="btn-edit-tracker" class="btn btn-primary" type="button">Tracker bewerken</button>' : ''}
     <button id="btn-focus-map" class="btn btn-secondary" type="button" ${item.hasGps ? '' : 'disabled'}>
       Centreer kaart op dit materiaal &amp; spoor
     </button>
   `;
 
+  document.getElementById('btn-edit-tracker')?.addEventListener('click', () => openTrackerEditModal(item.id));
   document.getElementById('btn-focus-map').addEventListener('click', () => {
     if (!item.hasGps) return;
     map.setView([item.lat, item.lon], 13, { animate: true });
@@ -563,11 +570,11 @@ function renderTablePage(list) {
       const batColor = hasBat ? getBatteryColor(t.batterijPct) : '#94a3b8';
       const selectedClass = t.id === selectedId ? 'selected' : '';
       return `
-        <tr data-id="${t.id}" class="${selectedClass}">
-          <td><strong>${t.materiaal}</strong></td>
-          <td>${t.type}</td>
-          <td>${t.project || '<span class="coords">Niet toegewezen</span>'}</td>
-          <td><code>${t.id}</code><div class="coords">${t.devEui || ''}</div></td>
+        <tr data-id="${escapeHtml(t.id)}" class="${selectedClass}">
+          <td><strong>${escapeHtml(t.materiaal)}</strong></td>
+          <td>${escapeHtml(t.type)}</td>
+          <td>${t.project ? escapeHtml(t.project) : '<span class="coords">Niet toegewezen</span>'}</td>
+          <td><code>${escapeHtml(t.id)}</code><div class="coords">${escapeHtml(t.devEui || '')}</div></td>
           <td>
             ${t.hasGps ? t.locatieNaam : 'Locatie onbekend'}
             <div class="coords">${t.hasGps ? `${Number(t.lat).toFixed(4)}, ${Number(t.lon).toFixed(4)}` : 'Geen GPS-fix'}</div>
@@ -628,7 +635,9 @@ function exportToCsv() {
   const headers = [
     'Materiaal',
     'Type',
+    'Bordcode',
     'Project',
+    'Opmerkingen',
     'Tracker ID',
     'LoRa DevEUI',
     'Laatst bekende locatie',
@@ -643,7 +652,12 @@ function exportToCsv() {
     'Melding'
   ];
 
-  const escapeCsv = (val) => `"${String(val).replace(/"/g, '""')}"`;
+  // Voorkom dat Excel opmerkingen of materiaalnamen als formule uitvoert.
+  const escapeCsv = (val) => {
+    const value = String(val ?? '');
+    const safe = /^\s*[=+@-]/.test(value) ? "'" + value : value;
+    return '"' + safe.replace(/"/g, '""') + '"';
+  };
 
   const lines = [
     headers.map(escapeCsv).join(';'),
@@ -651,7 +665,9 @@ function exportToCsv() {
       [
         t.materiaal,
         t.type,
+        t.bordcode || '',
         t.project || 'Niet toegewezen',
+        t.notes || '',
         t.id,
         t.devEui,
         t.hasGps ? (t.locatieNaam || 'Locatie onbekend') : 'Locatie onbekend',
@@ -825,6 +841,8 @@ async function loadWorkbookFromArrayBuffer(buffer) {
       devEui: String(r.devEui || ''),
       materiaal: String(r.materiaal || `Materiaal_${idx + 1}`),
       type: String(r.type || 'Bord'),
+      bordcode: String(r.bordcode || ''),
+      notes: r.notes == null ? undefined : String(r.notes),
       project: String(r.project || 'Onbekend'),
       locatieNaam: String(r.locatieNaam || 'Onbekend'),
       // Import mag geen live contact, GPS-fix of batterijstatus verzinnen.
@@ -1264,6 +1282,8 @@ document.getElementById('tracker-create-form').addEventListener('submit', async 
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         type: trkCreateType.value,
+        materiaal: document.getElementById('trk-create-materiaal').value,
+        notes: document.getElementById('trk-create-notes').value,
         bordcode: document.getElementById('trk-create-bordcode').value,
         id: document.getElementById('trk-create-id').value,
         devEui: document.getElementById('trk-create-deveui').value,
@@ -1284,6 +1304,69 @@ document.getElementById('tracker-create-form').addEventListener('submit', async 
     trkCreateError.classList.remove('hidden');
   }
 });
+
+// Tracker bewerken vanuit details en projectbeheer.
+let trackerEditOriginalId=null;
+function openTrackerEditModal(id){
+  const t=trackers.find(item=>item.id===id);
+  if(!t || !t.registered || !currentUser || currentUser.role==='viewer')return;
+  trackerEditOriginalId=t.id;
+  const error=document.getElementById('trk-edit-error');
+  error.classList.add('hidden');
+  document.getElementById('trk-edit-id').value=t.id;
+  document.getElementById('trk-edit-deveui').value=t.devEui||'';
+  document.getElementById('trk-edit-materiaal').value=t.materiaal||'';
+  const typeSelect=document.getElementById('trk-edit-type');
+  typeSelect.innerHTML='';
+  const types=new Set(['Verkeersbord','Afzethek','Verkeersbaken','Verkeerszuil',t.type]);
+  types.forEach(type=>{const option=document.createElement('option');option.value=type;option.textContent=type;typeSelect.appendChild(option);});
+  typeSelect.value=t.type;
+  document.getElementById('trk-edit-bordcode').value=t.bordcode||'';
+  document.getElementById('trk-edit-notes').value=t.notes||'';
+  const select=document.getElementById('trk-edit-project');
+  select.innerHTML='<option value="">Niet toegewezen</option>';
+  Object.entries(PROJECTS).forEach(([name,meta])=>{
+    if(meta.status==='Afgerond'&&name!==t.project)return;
+    const option=document.createElement('option');
+    option.value=name;option.textContent=name+(meta.projectNumber?' ('+meta.projectNumber+')':'');
+    select.appendChild(option);
+  });
+  select.value=t.project||'';
+  openModal('tracker-edit-modal');
+}
+async function submitTrackerEdit(event){
+  event.preventDefault();
+  const error=document.getElementById('trk-edit-error');
+  const saveButton=document.getElementById('btn-save-tracker-edit');
+  error.classList.add('hidden');
+  if(!trackerEditOriginalId)return;
+  saveButton.disabled=true;
+  try {
+    const body={
+      id:document.getElementById('trk-edit-id').value,
+      devEui:document.getElementById('trk-edit-deveui').value,
+      materiaal:document.getElementById('trk-edit-materiaal').value,
+      type:document.getElementById('trk-edit-type').value,
+      bordcode:document.getElementById('trk-edit-bordcode').value,
+      project:document.getElementById('trk-edit-project').value||null,
+      notes:document.getElementById('trk-edit-notes').value
+    };
+    const response=await fetch('/api/trackers/'+encodeURIComponent(trackerEditOriginalId),{
+      method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)
+    });
+    const data=await response.json();
+    if(!response.ok||!data.ok)throw new Error(data.error||'Tracker opslaan mislukt.');
+    selectedId=data.tracker.id;
+    await loadFromDatabase();
+    trackerEditOriginalId=null;
+    closeModal('tracker-edit-modal');
+  }catch(err){
+    error.textContent='Opslaan mislukt: '+err.message;
+    error.classList.remove('hidden');
+  }finally{saveButton.disabled=false;}
+}
+window.rmOpenTrackerEdit=openTrackerEditModal;
+document.getElementById('tracker-edit-form').addEventListener('submit',submitTrackerEdit);
 
 // US-03: Project beheren & materialen verplaatsen
 let managedProjectName = null;
@@ -1317,21 +1400,22 @@ function renderProjectManageContent() {
     coupledList.innerHTML = coupled
       .map((t) => {
         const meta = STATUS_META[t.status] || STATUS_META.ok;
-        const moveOpts = otherProjects.map((p) => `<option value="${p}">${p}</option>`).join('');
+        const moveOpts = otherProjects.map((p) => `<option value="${escapeHtml(p)}">${escapeHtml(p)}</option>`).join('');
         return `
           <div class="manage-row">
             <div>
-              <strong>${t.materiaal}</strong> <span class="badge badge-${t.status}">${meta.label}</span>
-              <div class="coords">ID: ${t.id} · DevEUI: ${t.devEui || '-'}</div>
+              <strong>${escapeHtml(t.materiaal)}</strong> <span class="badge badge-${t.status}">${meta.label}</span>
+              <div class="coords">ID: ${escapeHtml(t.id)} · DevEUI: ${escapeHtml(t.devEui || '-')}</div>
             </div>
             <div class="manage-row-actions">
               ${
                 otherProjects.length > 0
-                  ? `<select class="move-target-select" data-trk="${t.id}">${moveOpts}</select>
-                     <button class="btn btn-secondary btn-sm btn-move-trk" data-trk="${t.id}" type="button">Verplaats</button>`
+                  ? `<select class="move-target-select" data-trk="${escapeHtml(t.id)}">${moveOpts}</select>
+                     <button class="btn btn-secondary btn-sm btn-move-trk" data-trk="${escapeHtml(t.id)}" type="button">Verplaats</button>`
                   : ''
               }
-              <button class="btn btn-ghost btn-sm btn-uncouple-trk" data-trk="${t.id}" type="button">Ontkoppel</button>
+              <button class="btn btn-ghost btn-sm btn-edit-trk" data-trk="${escapeHtml(t.id)}" type="button">Bewerken</button>
+              <button class="btn btn-ghost btn-sm btn-uncouple-trk" data-trk="${escapeHtml(t.id)}" type="button">Ontkoppel</button>
             </div>
           </div>
         `;
@@ -1341,9 +1425,16 @@ function renderProjectManageContent() {
     coupledList.querySelectorAll('.btn-move-trk').forEach((btn) => {
       btn.addEventListener('click', async () => {
         const trkId = btn.dataset.trk;
-        const select = coupledList.querySelector(`.move-target-select[data-trk="${trkId}"]`);
+        const select = btn.closest('.manage-row')?.querySelector('.move-target-select');
         if (!select || !select.value) return;
         await assignMaterial(trkId, select.value, `Overgeplaatst van ${managedProjectName} naar ${select.value}`);
+      });
+    });
+
+    coupledList.querySelectorAll('.btn-edit-trk').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        closeModal('project-manage-modal');
+        openTrackerEditModal(btn.dataset.trk);
       });
     });
 
@@ -1363,7 +1454,7 @@ function renderProjectManageContent() {
     addBtn.disabled = true;
   } else {
     unassignedSelect.innerHTML = unassigned
-      .map((t) => `<option value="${t.id}">${t.materiaal} (${t.devEui})</option>`)
+      .map((t) => `<option value="${escapeHtml(t.id)}">${escapeHtml(t.materiaal)} (${escapeHtml(t.devEui)})</option>`)
       .join('');
     addBtn.disabled = false;
   }

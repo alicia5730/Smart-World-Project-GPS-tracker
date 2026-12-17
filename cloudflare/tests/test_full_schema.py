@@ -6,7 +6,7 @@ ROOT=Path(__file__).resolve().parents[1]
 class FullSchemaTests(unittest.TestCase):
     def setUp(self):
         self.db=sqlite3.connect(':memory:')
-        for p in (ROOT/'migrations'/'0001_init.sql', ROOT/'migrations'/'0002_dashboard_full.sql', ROOT/'migrations'/'0003_tracker_alerts.sql'):
+        for p in (ROOT/'migrations'/'0001_init.sql', ROOT/'migrations'/'0002_dashboard_full.sql', ROOT/'migrations'/'0003_tracker_alerts.sql', ROOT/'migrations'/'0004_tracker_notes.sql'):
             self.db.executescript(p.read_text(encoding='utf-8'))
     def tearDown(self): self.db.close()
     def test_domain_tables_available(self):
@@ -15,6 +15,13 @@ class FullSchemaTests(unittest.TestCase):
     def insert_event(self, key, received, valid, lat, lon, event_type):
         self.db.execute("""INSERT INTO events(dedup_key,application_id,dev_eui,device_id,received_at,gps_valid,latitude,longitude,event_type,motion,payload_version,f_cnt,session)
           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""",(key,'rm-project','0011223344556677','rm-tracker-001',received,valid,lat,lon,event_type,int(event_type=='beweging'),'RM-GPS-v2',1,'x'))
+    def test_tracker_notes_and_telemetry_survive_additive_migration(self):
+        self.db.execute("INSERT INTO trackers(id,dev_eui,materiaal,type,notes) VALUES(?,?,?,?,?)",
+                        ('M-100', '0011223344556677', 'Bord J16', 'Verkeersbord', 'Op berm A'))
+        self.insert_event('before-edit', '2026-12-15T12:00:00Z', 1, 52.1, 5.1, 'periodiek')
+        self.db.execute("UPDATE trackers SET notes=? WHERE id=?", ('Naar project B', 'M-100'))
+        self.assertEqual(self.db.execute("SELECT notes FROM trackers WHERE id='M-100'").fetchone()[0], 'Naar project B')
+        self.assertEqual(self.db.execute("SELECT latitude,longitude FROM tracker_state WHERE dev_eui='0011223344556677'").fetchone(), (52.1, 5.1))
     def test_motion_does_not_replace_valid_gps(self):
         self.insert_event('a','2026-12-15T12:00:00Z',1,52.1,5.1,'periodiek')
         self.insert_event('b','2026-12-15T12:00:20Z',0,None,None,'beweging')

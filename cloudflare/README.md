@@ -283,3 +283,30 @@ FPort 3 gebruikt `D1 01` (30 s aan) of `D1 00` (uit).
 TTN bevestigt alleen **in wachtrij**, geen uitvoering; Class A luistert
 na een volgende uplink. Het apparaat moet de bijgewerkte
 `RM_GPS_TTN_Display.ino` draaien, anders reageren schermknoppen niet.
+
+
+## Trackers bewerken en aan projecten koppelen (featurebranch)
+
+In de kaart/tabel kies je een geregistreerd materiaal. In de detailkaart staat **Tracker bewerken**. Een medewerker of beheerder kan daarna het materiaal-ID, de DevEUI, de materiaalnaam, het type, de bordcode, het project en vrije opmerkingen aanpassen. De knop **Bewerken** is ook beschikbaar vanuit **Project beheren** bij gekoppelde materialen.
+
+- Project wijzigen of ontkoppelen: nieuwe koppeling wordt toegevoegd aan `project_assignments`, vorige actieve koppeling wordt afgesloten.
+- Materiaal-ID wijzigen: verwijzingen in `tracker_history` en `project_assignments` worden in dezelfde databasebewerking mee aangepast. Locatie-/batterijmetingen worden **niet** handmatig overschreven.
+- DevEUI wijzigen: doet alleen de administratieve koppeling omzetten. **Bestaande TTN-berichten blijven bij de oorspronkelijke DevEUI** en de nieuwe DevEUI moet overeenkomen met de echte LoRaWAN-tracker.
+- De Excel-compatibele CSV-export bevat ook bordcode en opmerkingen. Oudere Excel-imports zonder `notes` wissen bestaande opmerkingen niet.
+- Alleen `admin` of `user` mogen wijzigen; een `viewer` kan alles blijven bekijken maar niets wijzigen. Wijzigingen worden gelogd als `TRACKER_UPDATED`.
+
+### Verplichte database-upgrade voor Cloudflare
+
+**Vóór deze gewijzigde Worker-code uitrollen**, pas `0004_tracker_notes.sql` op de **bestaande** D1-database toe. Maak vooraf een databaseback-up. Dit is een aanvullende `ALTER TABLE`; er worden geen trackers, projecten, events of GPS-historie verwijderd.
+
+```bash
+cd cloudflare
+npx wrangler d1 migrations apply DB --remote
+npx wrangler d1 execute DB --remote --command "PRAGMA table_info(trackers)"
+npm test
+npx wrangler deploy
+```
+
+Controleer bij `PRAGMA table_info(trackers)` dat de kolom `notes` bestaat. De bestaande automatische deployworkflow draait bewust **geen** D1-migraties, dus de productie-upgrade wordt niet automatisch uitgevoerd door een merge. Test daarom eerst de wijziging in een niet-productieomgeving. **Deze featurebranch deployt niet automatisch naar productie.**
+
+Voor de lokale `dashboard-demo/` wordt de ontbrekende `notes`-kolom automatisch toegevoegd bij opstarten (geen DROP, bestaande database blijft intact). Regressietests draaien met `npm test --prefix cloudflare`, `python cloudflare/tests/test_full_schema.py` en `node --test dashboard-demo/test-integration.js`.

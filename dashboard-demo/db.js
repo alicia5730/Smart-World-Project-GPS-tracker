@@ -109,6 +109,10 @@ function ensureSchemaUpToDate() {
   if (!columns.includes('project_number')) {
     throw new Error('Oud projectenschema aangetroffen. Maak een back-up en migreer voordat je opstart; data wordt niet verwijderd.');
   }
+  const trackerColumns = db.prepare('PRAGMA table_info(trackers)').all().map(row => row.name);
+  if (!trackerColumns.includes('notes')) {
+    db.exec("ALTER TABLE trackers ADD COLUMN notes TEXT NOT NULL DEFAULT ''");
+  }
 }
 ensureSchemaUpToDate();
 
@@ -187,7 +191,7 @@ function getLiveSnapshot() {
   }
 
   const registered = db.prepare(
-    'SELECT id,dev_eui AS devEui,materiaal,type,bordcode,project FROM trackers ORDER BY id').all();
+    'SELECT id,dev_eui AS devEui,materiaal,type,bordcode,project,notes FROM trackers ORDER BY id').all();
   const registeredEuis = new Set();
   for (const t of registered) {
     const eui = normalizeDevEui(t.devEui);
@@ -319,12 +323,13 @@ function updateProject(projectNumber, { project, plaats, lat, lon, radiusKm, sta
   return { projectNumber, project: name, plaats: loc, lat: latNum, lon: lonNum, radiusKm: radNum, status: nextStatus };
 }
 
-function createTracker({ id, devEui, type, bordcode, project }) {
+function createTracker({ id, devEui, type, bordcode, project, materiaal, notes }) {
   const matId = String(id || '').trim();
   const cleanEui = normalizeDevEui(devEui);
   const matType = String(type || '').trim();
   const code = String(bordcode || '').trim();
   const projName = project ? String(project).trim() : null;
+  const extraNotes = String(notes || '').trim().slice(0, 2000);
 
   if (!matId) throw new Error('Uniek materiaalnummer / materiaal-ID is verplicht.');
   if (!matType) throw new Error('Materiaaltype is verplicht.');
@@ -346,15 +351,15 @@ function createTracker({ id, devEui, type, bordcode, project }) {
     if (!projRow) throw new Error(`Project "${projName}" bestaat niet.`);
   }
 
-  const displayName = matType === 'Verkeersbord' && code ? `Bord ${code} (${matId})` : `${matType} (${matId})`;
+  const displayName = String(materiaal || '').trim().slice(0, 200) || (matType === 'Verkeersbord' && code ? `Bord ${code} (${matId})` : `${matType} (${matId})`);
   const nowIso = new Date().toISOString();
 
   db.exec('BEGIN');
   try {
     db.prepare(
-      `INSERT INTO trackers (id, dev_eui, materiaal, type, bordcode, project, locatie_naam, lat, lon, laatst_bijgewerkt, last_gps_at, batterij_pct, batterij_spanning)
-       VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, NULL, NULL)`
-    ).run(matId, cleanEui, displayName, matType, code || null, projRow ? projRow.project : null);
+      `INSERT INTO trackers (id, dev_eui, materiaal, type, bordcode, project, notes, locatie_naam, lat, lon, laatst_bijgewerkt, last_gps_at, batterij_pct, batterij_spanning)
+       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, NULL, NULL, NULL, NULL, NULL, NULL)`
+    ).run(matId, cleanEui, displayName, matType, code || null, projRow ? projRow.project : null, extraNotes);
 
     if (projRow) {
       db.prepare(
@@ -368,7 +373,59 @@ function createTracker({ id, devEui, type, bordcode, project }) {
     throw err;
   }
 
-  return { id: matId, devEui: cleanEui, materiaal: displayName, type: matType, project: projRow ? projRow.project : null };
+  return { id: matId, devEui: cleanEui, materiaal: displayName, type: matType, bordcode: code, project: projRow ? projRow.project : null, notes: extraNotes };
+}
+
+function updateTracker(currentId, input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Ongeldige trackerwijziging.');
+  const old = db.prepare('SELECT * FROM trackers WHERE id = ?').get(currentId);
+  if (!old) throw new Error('Materiaal/tracker niet gevonden.');
+  const clean = (value, limit) => String(value ?? '').trim().slice(0, limit);
+  const id = clean(input.id ?? old.id, 100);
+  const devEui = normalizeDevEui(input.devEui ?? old.dev_eui);
+  const materiaal = clean(input.materiaal ?? old.materiaal, 200);
+  const type = clean(input.type ?? old.type, 80);
+  const bordcode = clean(input.bordcode ?? old.bordcode, 40);
+  const project = clean(input.project === undefined ? old.project : input.project, 120);
+  const notes = clean(input.notes ?? old.notes, 2000);
+  if (!id || !materiaal || !type || !isValidDevEui(devEui)) {
+    throw new Error('Materiaal-ID, naam, type en geldig DevEUI zijn verplicht.');
+  }
+  const duplicate = db.prepare(
+    'SELECT id FROM trackers WHERE (LOWER(id)=LOWER(?) OR UPPER(dev_eui)=?) AND id<>?'
+  ).get(id, devEui, old.id);
+  if (duplicate) throw new Error('Materiaal-ID of DevEUI is al gekoppeld.');
+  const proj = project
+    ? db.prepare('SELECT project_number,project,status FROM projects WHERE project=?').get(project)
+    : null;
+  if (project && !proj) throw new Error('Project bestaat niet.');
+  if (proj && proj.status === 'Afgerond' && proj.project !== old.project) {
+    throw new Error('Project is afgerond.');
+  }
+  const changedProject = (proj?.project || '') !== (old.project || '');
+  const nowIso = new Date().toISOString();
+  db.exec('BEGIN');
+  try {
+    // Defer FK validation until after the tracker ID and its history keys have changed.
+    db.exec('PRAGMA defer_foreign_keys = ON');
+    db.prepare('UPDATE trackers SET id=?,dev_eui=?,materiaal=?,type=?,bordcode=?,project=?,notes=? WHERE id=?')
+      .run(id, devEui, materiaal, type, bordcode || null, proj?.project || null, notes, old.id);
+    if (id !== old.id) {
+      db.prepare('UPDATE tracker_history SET tracker_id=? WHERE tracker_id=?').run(id, old.id);
+      db.prepare('UPDATE project_assignments SET tracker_id=? WHERE tracker_id=?').run(id, old.id);
+    }
+    if (changedProject) {
+      db.prepare('UPDATE project_assignments SET unassigned_at=? WHERE tracker_id=? AND unassigned_at IS NULL')
+        .run(nowIso, id);
+      if (proj) db.prepare('INSERT INTO project_assignments(tracker_id,project_number,project_name,assigned_at,note) VALUES(?,?,?,?,?)')
+        .run(id, proj.project_number, proj.project, nowIso, 'Project gewijzigd bij bewerken tracker');
+    }
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+  return { id, devEui, materiaal, type, bordcode, project:proj?.project||null, notes };
 }
 
 function assignTrackerToProject(trackerId, targetProjectName, note = 'Overgeplaatst') {
@@ -473,6 +530,10 @@ function importBulk({ projects = {}, trackers = [] }) {
         t.batterijPct != null ? Number(t.batterijPct) : null,
         t.batterijSpanning != null ? Number(t.batterijSpanning) : null
       );
+      if (Object.prototype.hasOwnProperty.call(t, 'notes')) {
+        db.prepare('UPDATE trackers SET notes=? WHERE id=?')
+          .run(String(t.notes || '').trim().slice(0, 2000), t.id);
+      }
 
       // Importhistorie alleen initialiseren als deze tracker nog geen geschiedenis heeft.
       if (hasCoords && Array.isArray(t.history) && t.history.length > 0 &&
@@ -691,6 +752,7 @@ module.exports = {
   createProject,
   updateProject,
   createTracker,
+  updateTracker,
   assignTrackerToProject,
   importBulk,
   recordUplink,

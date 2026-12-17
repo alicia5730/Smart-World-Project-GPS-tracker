@@ -65,6 +65,9 @@
       devEui: String(t.devEui || ''),
       materiaal: String(t.materiaal || 'Niet gekoppeld'),
       type: String(t.type || 'Onbekend'),
+      bordcode: String(t.bordcode || ''),
+      notes: String(t.notes || ''),
+      registered: Boolean(t.registered),
       project: String(t.project || ''),
       locatieNaam: String(t.locatieNaam || 'Geen melding'),
       lat: numeric(t.lat),
@@ -287,6 +290,10 @@
       '<div class="alert-banner alert-' + esc(t.status) + '">' + esc(t.melding) + '</div>',
       gpsStale ? '<div class="alert-banner alert-offline">Laatste TTN-contact is geen nieuwe GPS-locatie. De kaart toont de laatst bekende geldige positie.</div>' : '',
       '<div class="detail-grid">',
+      '<div class="detail-item"><div class="detail-item-label">Bordcode</div><div class="detail-item-value">' +
+        esc(t.bordcode || '-') + '</div></div>',
+      '<div class="detail-item"><div class="detail-item-label">Opmerkingen</div><div class="detail-item-value">' +
+        esc(t.notes || '-') + '</div></div>',
       '<div class="detail-item"><div class="detail-item-label">Tracker ID</div>',
       '<div class="detail-item-value">' + esc(t.id) + '</div></div>',
       '<div class="detail-item"><div class="detail-item-label">Afstand tot project</div>',
@@ -318,6 +325,8 @@
        '<p id="screen-feedback" class="coords" role="status" aria-live="polite">De huidige schermstand is onbekend.</p></div>',
        '<div class="history-section"><div class="history-title">Recente GPS-locatiegeschiedenis</div>',
       '<ul class="history-list">' + history + '</ul></div>',
+      (t.registered && currentUser && currentUser.role !== 'viewer'
+        ? '<button id="btn-edit-tracker" class="btn btn-primary" type="button">Tracker bewerken</button> ' : ''),
       '<button id="btn-focus-map" class="btn btn-secondary" type="button"' +
         (hasGps ? '' : ' disabled') + '>📍 Centreer kaart op dit materiaal &amp; spoor</button>'
     ].join('');
@@ -340,6 +349,10 @@
       });
     });
 
+    const editButton = document.getElementById('btn-edit-tracker');
+    if (editButton) editButton.addEventListener('click', function () {
+      if (window.rmOpenTrackerEdit) window.rmOpenTrackerEdit(t.id);
+    });
     const button = document.getElementById('btn-focus-map');
     button.addEventListener('click', function () {
       if (!coords(t)) return;
