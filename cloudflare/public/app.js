@@ -529,11 +529,13 @@ function renderDetail() {
       <ul class="history-list">${assignHtml || '<li><span>Nog geen projectkoppelingen</span></li>'}</ul>
     </div>
 
+    ${item.registered && currentUser?.role !== 'viewer' ? '<button id="btn-edit-tracker" class="btn btn-primary" type="button">Tracker bewerken</button>' : ''}
     <button id="btn-focus-map" class="btn btn-secondary" type="button" ${item.hasGps ? '' : 'disabled'}>
       Centreer kaart op dit materiaal &amp; spoor
     </button>
   `;
 
+  document.getElementById('btn-edit-tracker')?.addEventListener('click', () => openTrackerEditModal(item.id));
   document.getElementById('btn-focus-map').addEventListener('click', () => {
     if (!item.hasGps) return;
     map.setView([item.lat, item.lon], 13, { animate: true });
@@ -630,7 +632,9 @@ function exportToCsv() {
   const headers = [
     'Materiaal',
     'Type',
+    'Bordcode',
     'Project',
+    'Opmerkingen',
     'Tracker ID',
     'LoRa DevEUI',
     'Laatst bekende locatie',
@@ -659,7 +663,9 @@ function exportToCsv() {
       [
         t.materiaal,
         t.type,
+        t.bordcode || '',
         t.project || 'Niet toegewezen',
+        t.notes || '',
         t.id,
         t.devEui,
         t.hasGps ? (t.locatieNaam || 'Locatie onbekend') : 'Locatie onbekend',
@@ -1289,6 +1295,8 @@ document.getElementById('tracker-create-form').addEventListener('submit', async 
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         type: trkCreateType.value,
+        materiaal: document.getElementById('trk-create-materiaal').value,
+        notes: document.getElementById('trk-create-notes').value,
         bordcode: document.getElementById('trk-create-bordcode').value,
         id: document.getElementById('trk-create-id').value,
         devEui: document.getElementById('trk-create-deveui').value,
@@ -1309,6 +1317,69 @@ document.getElementById('tracker-create-form').addEventListener('submit', async 
     trkCreateError.classList.remove('hidden');
   }
 });
+
+// Tracker bewerken vanuit details en projectbeheer.
+let trackerEditOriginalId=null;
+function openTrackerEditModal(id){
+  const t=trackers.find(item=>item.id===id);
+  if(!t || !t.registered || !currentUser || currentUser.role==='viewer')return;
+  trackerEditOriginalId=t.id;
+  const error=document.getElementById('trk-edit-error');
+  error.classList.add('hidden');
+  document.getElementById('trk-edit-id').value=t.id;
+  document.getElementById('trk-edit-deveui').value=t.devEui||'';
+  document.getElementById('trk-edit-materiaal').value=t.materiaal||'';
+  const typeSelect=document.getElementById('trk-edit-type');
+  typeSelect.innerHTML='';
+  const types=new Set(['Verkeersbord','Afzethek','Verkeersbaken','Verkeerszuil',t.type]);
+  types.forEach(type=>{const option=document.createElement('option');option.value=type;option.textContent=type;typeSelect.appendChild(option);});
+  typeSelect.value=t.type;
+  document.getElementById('trk-edit-bordcode').value=t.bordcode||'';
+  document.getElementById('trk-edit-notes').value=t.notes||'';
+  const select=document.getElementById('trk-edit-project');
+  select.innerHTML='<option value="">Niet toegewezen</option>';
+  Object.entries(PROJECTS).forEach(([name,meta])=>{
+    if(meta.status==='Afgerond'&&name!==t.project)return;
+    const option=document.createElement('option');
+    option.value=name;option.textContent=name+(meta.projectNumber?' ('+meta.projectNumber+')':'');
+    select.appendChild(option);
+  });
+  select.value=t.project||'';
+  openModal('tracker-edit-modal');
+}
+async function submitTrackerEdit(event){
+  event.preventDefault();
+  const error=document.getElementById('trk-edit-error');
+  const saveButton=document.getElementById('btn-save-tracker-edit');
+  error.classList.add('hidden');
+  if(!trackerEditOriginalId)return;
+  saveButton.disabled=true;
+  try {
+    const body={
+      id:document.getElementById('trk-edit-id').value,
+      devEui:document.getElementById('trk-edit-deveui').value,
+      materiaal:document.getElementById('trk-edit-materiaal').value,
+      type:document.getElementById('trk-edit-type').value,
+      bordcode:document.getElementById('trk-edit-bordcode').value,
+      project:document.getElementById('trk-edit-project').value||null,
+      notes:document.getElementById('trk-edit-notes').value
+    };
+    const response=await fetch('/api/trackers/'+encodeURIComponent(trackerEditOriginalId),{
+      method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)
+    });
+    const data=await response.json();
+    if(!response.ok||!data.ok)throw new Error(data.error||'Tracker opslaan mislukt.');
+    selectedId=data.tracker.id;
+    await loadFromDatabase();
+    trackerEditOriginalId=null;
+    closeModal('tracker-edit-modal');
+  }catch(err){
+    error.textContent='Opslaan mislukt: '+err.message;
+    error.classList.remove('hidden');
+  }finally{saveButton.disabled=false;}
+}
+window.rmOpenTrackerEdit=openTrackerEditModal;
+document.getElementById('tracker-edit-form').addEventListener('submit',submitTrackerEdit);
 
 // US-03: Project beheren & materialen verplaatsen
 let managedProjectName = null;
@@ -1356,6 +1427,7 @@ function renderProjectManageContent() {
                      <button class="btn btn-secondary btn-sm btn-move-trk" data-trk="${t.id}" type="button">Verplaats</button>`
                   : ''
               }
+              <button class="btn btn-ghost btn-sm btn-edit-trk" data-trk="${t.id}" type="button">Bewerken</button>
               <button class="btn btn-ghost btn-sm btn-uncouple-trk" data-trk="${t.id}" type="button">Ontkoppel</button>
             </div>
           </div>
@@ -1369,6 +1441,13 @@ function renderProjectManageContent() {
         const select = coupledList.querySelector(`.move-target-select[data-trk="${trkId}"]`);
         if (!select || !select.value) return;
         await assignMaterial(trkId, select.value, `Overgeplaatst van ${managedProjectName} naar ${select.value}`);
+      });
+    });
+
+    coupledList.querySelectorAll('.btn-edit-trk').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        closeModal('project-manage-modal');
+        openTrackerEditModal(btn.dataset.trk);
       });
     });
 
