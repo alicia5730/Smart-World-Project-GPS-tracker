@@ -1,5 +1,5 @@
 // D1 adaptation of dashboard-demo/db.js. All methods use prepared statements.
-import { batteryStatus } from './battery-status.js';
+import { batteryStatus, batteryPercentage } from './battery-status.js';
 // Local SQLite is not modified; TTN events, admin, materials and projects share ONE D1.
 import { normalizePhone, isDutchPhone, randomBase32, randomToken, sha256 } from './totp.js';
 
@@ -76,7 +76,7 @@ export async function snapshot(db, withAssignments = false) {
       lastTtnContact:s?.last_seen_at || null,
       lastMovementAt:m?.last_alert_at || null,
       lastMovementMeters:m?.last_alert_distance_m ?? null,
-      batterijPct:null, // voltages are uncalibrated; never fabricate a percentage
+      batterijPct:batteryPercentage(s?.last_battery_v ?? t?.batterij_spanning ?? null), // indicatieve schatting
       batterijSpanning:s?.last_battery_v ?? t?.batterij_spanning ?? null,
        batterijStatus:batteryStatus(s?.last_battery_v ?? t?.batterij_spanning ?? null),
       history:[]
