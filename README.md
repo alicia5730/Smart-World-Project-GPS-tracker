@@ -2,15 +2,31 @@
 
 **GPS- en materiaaltrackingsysteem voor RM Verkeerstechniek**
 
-[![GPS pipeline tests](https://github.com/alicia5730/Smart-World-Project-GPS-tracker/actions/workflows/test-gps-pipeline.yml/badge.svg?branch=fix%2Fgps-motion-ttn-pipeline)](https://github.com/alicia5730/Smart-World-Project-GPS-tracker/actions/workflows/test-gps-pipeline.yml)
-[![Cloudflare dashboard tests](https://github.com/alicia5730/Smart-World-Project-GPS-tracker/actions/workflows/cloudflare-gps-check.yml/badge.svg?branch=fix%2Fgps-motion-ttn-pipeline)](https://github.com/alicia5730/Smart-World-Project-GPS-tracker/actions/workflows/cloudflare-gps-check.yml)
+[![GPS pipeline tests](https://github.com/alicia5730/Smart-World-Project-GPS-tracker/actions/workflows/test-gps-pipeline.yml/badge.svg?branch=main)](https://github.com/alicia5730/Smart-World-Project-GPS-tracker/actions/workflows/test-gps-pipeline.yml)
+[![Cloudflare dashboard tests](https://github.com/alicia5730/Smart-World-Project-GPS-tracker/actions/workflows/cloudflare-gps-check.yml/badge.svg?branch=main)](https://github.com/alicia5730/Smart-World-Project-GPS-tracker/actions/workflows/cloudflare-gps-check.yml)
 
-> **Status: werkend prototype / pilot, niet productiegevalideerd.** Echte Heltec-uplinks met GPS en beweging zijn op 15 december 2026 via The Things Network ontvangen en in Cloudflare D1 teruggevonden. De **Cloudflare-tests slagen**; de CI voor de GPS-pipeline is na het verwijderen van oude firmware- en helperbestanden nog **niet groen** (de contracttests verwijzen naar die verwijderde bestanden). Dit is geen garantie voor batterijduur, radiodekking, schermdownlinks of gebruik met duizenden trackers.
+> **Status: werkend prototype / pilot, niet productiegevalideerd.** Echte Heltec-uplinks met GPS en beweging zijn op 15 december 2026 via The Things Network ontvangen en in Cloudflare D1 teruggevonden. De actuele **Cloudflare-teststatus staat in GitHub Actions**; de CI voor de GPS-pipeline is na het verwijderen van oude firmware- en helperbestanden nog **niet groen** (de contracttests verwijzen naar die verwijderde bestanden). Dit is geen garantie voor batterijduur, radiodekking, schermdownlinks of gebruik met duizenden trackers.
 
 Smart World GPS Tracker koppelt fysieke verkeersmaterialen (zoals borden, bakens en hekken) aan GPS-trackers. De trackers registreren hun locatie, detecteren beweging en verzenden compacte LoRaWAN-berichten. Een beveiligd dashboard toont materialen, projecten, kaartlocaties, laatste TTN-contacten, bewegingsmeldingen en indicatieve accuspanning.
 
 **Online pilot:** [RM GPS-dashboard](https://rm-gps-tracker.rm-tracking.workers.dev/) (inloggen vereist)  
-**Actieve ontwikkelbranch:** [`fix/gps-motion-ttn-pipeline`](https://github.com/alicia5730/Smart-World-Project-GPS-tracker/tree/fix/gps-motion-ttn-pipeline) · [Pull request #46](https://github.com/alicia5730/Smart-World-Project-GPS-tracker/pull/46) (**draft**, niet gemerged naar `main`).
+**Definitieve opleverbranch:** [`main`](https://github.com/alicia5730/Smart-World-Project-GPS-tracker/tree/main) · v1.0.0 prototype (zie [changelog](CHANGELOG.md)).
+
+## Opleverdocumentatie
+
+| Handleiding | Inhoud |
+|---|---|
+| [Gebruikershandleiding](docs/GEBRUIKERSHANDLEIDING.md) | Dashboard, Excel, meldingen |
+| [Tracker toevoegen](docs/TRACKER_TOEVOEGEN.md) | USB, TTN, handmatige registratie |
+| [TTN](docs/TTN_HANDLEIDING.md) | OTAA, formatter, webhook |
+| [Cloudflare](docs/CLOUDFLARE_HANDLEIDING.md) | Worker, D1, deployment |
+| [Hardware](docs/HARDWARE_HANDLEIDING.md) | Bekabeling, firmware, accu |
+| [Techniek](docs/TECHNISCHE_HANDLEIDING.md) | Architectuur en API |
+| [Installatie](docs/INSTALLATIEHANDLEIDING.md) | Online en localhost |
+| [Testresultaten](docs/TESTRESULTATEN.md) | Acceptatiechecklist |
+| [Beperkingen](docs/BEKENDE_BEPERKINGEN.md) | Pilot versus productie |
+| [Overdracht](docs/OVERDRACHT_OPDRACHTGEVER.md) | Beheer en eigenaarschap |
+| [Changelog](CHANGELOG.md) | Versieoverzicht |
 
 ## Inhoud
 
@@ -58,7 +74,7 @@ Het systeem heeft twee verschillende uitvoeringsomgevingen:
 | **Positieveranderingsmeldingen** | Alarm bij bevestigde wijziging van minimaal 10 meter | Twee consistente fixes vereist, bij v2 minimaal 5 satellieten |
 | **Verbindingsstatus** | Actief, inactief of onbekend op basis van echte TTN-ontvangsten | Inactief na meer dan 30 uur zonder TTN-contact |
 | **Kaart en historie** | Interactieve kaart, materiaalfilters, laatste locatie en GPS-historie | Online dashboard ververst ongeveer iedere 20 seconden |
-| **Import en export** | Projecten/materialen importeren en Excel-compatibele CSV-export | Handmatige import vervangt geen echte TTN-telemetrie |
+| **Import en export** | Projecten/materialen importeren en configureerbare XLSX-export met filters, projecttotalen en grafieken | Handmatige import vervangt geen echte TTN-telemetrie |
 | **Authenticatie** | Telefoonnummer, activatieprocedure en 6-cijferige Authenticator-code | Lokale TOTP-authenticatie; geen externe federatieve SSO-koppeling |
 | **Gebruikersbeheer** | Beheerders-, medewerkers- en kijkrechten; auditlog | Alleen admins beheren gebruikers |
 | **USB-herkenning** | Web Serial controleert via `RM_IDENTIFY` of een aangesloten USB-apparaat RM-firmware draait | Chrome/Edge, lokaal aangesloten apparaat en expliciete toestemming nodig |
@@ -300,7 +316,7 @@ De overige imports, updates en beheeracties staan in [de Worker-broncode](cloudf
 ~~~powershell
 git clone https://github.com/alicia5730/Smart-World-Project-GPS-tracker.git
 cd Smart-World-Project-GPS-tracker
-git switch fix/gps-motion-ttn-pipeline
+git switch main
 cd cloudflare
 npm ci
 ~~~
