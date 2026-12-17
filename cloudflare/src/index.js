@@ -298,6 +298,14 @@ async function route(request,env){
       await audit(env,user,'TRACKER_CREATED',`Materiaal ${v.id} geregistreerd`);
       return json({ok:true,tracker:v},201);
     }
+    const trackerEdit=path.match(/^\/api\/trackers\/([^/]+)$/);
+    if(trackerEdit&&method==='PUT'){
+      if(!writer)return problem('Alleen medewerkers en beheerders.',403);
+      const oldId=decodeURIComponent(trackerEdit[1]);
+      const v=await store.trackerUpdate(env.DB,oldId,await readJson(request,8192));
+      await audit(env,user,'TRACKER_UPDATED',`Materiaal ${oldId} gewijzigd naar ${v.id}, project: ${v.project||'geen project'}`);
+      return json({ok:true,tracker:v});
+    }
     const assignment=path.match(/^\/api\/trackers\/(.+)\/assign$/);
     if(assignment&&method==='POST'){
       if(!writer)return problem('Alleen medewerkers en beheerders.',403);
