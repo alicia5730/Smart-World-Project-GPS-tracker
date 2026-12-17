@@ -48,7 +48,7 @@ export async function projectList(db) {
 export async function snapshot(db, withAssignments = false) {
   const [projects,registered,live]=await Promise.all([
     projectList(db),
-    db.prepare('SELECT id,dev_eui,materiaal,type,bordcode,project,locatie_naam,lat,lon,laatst_bijgewerkt,last_gps_at,batterij_pct,batterij_spanning FROM trackers ORDER BY id LIMIT 5500').all(),
+    db.prepare('SELECT id,dev_eui,materiaal,type,bordcode,project,notes,locatie_naam,lat,lon,laatst_bijgewerkt,last_gps_at,batterij_pct,batterij_spanning FROM trackers ORDER BY id LIMIT 5500').all(),
     db.prepare('SELECT dev_eui,device_id,last_seen_at,last_event_type,last_motion,last_battery_v,last_satellites,last_gps_at,latitude,longitude,total_events FROM tracker_state ORDER BY dev_eui LIMIT 5500').all()
   ]);
   const [movementRows, movementAlertsRows] = await Promise.all([
@@ -70,7 +70,7 @@ export async function snapshot(db, withAssignments = false) {
     trackers.push({
       id:t?.id || `TTN-${devEui}`, devEui, deviceId:s?.device_id || null,
       materiaal:t?.materiaal || 'Niet gekoppeld', type:t?.type || 'Onbekend',
-      bordcode:t?.bordcode || null, project:t?.project || '', registered: Boolean(t),
+      bordcode:t?.bordcode || null, project:t?.project || '', notes:t?.notes || '', registered: Boolean(t),
       locatieNaam:event === 'beweging' ? 'Beweging gedetecteerd (TTN)' : (event ? 'GPS via TTN' : t?.locatie_naam || 'Nog geen TTN-melding'),
       lat,lon,laatstBijgewerkt:last,laatsteGpsFix:gpsAt,
       lastTtnContact:s?.last_seen_at || null,
@@ -148,18 +148,58 @@ export async function projectUpdate(db,num,b){
   return {projectNumber:num,project,plaats,lat,lon,radiusKm:rad,status};
 }
 export async function trackerCreate(db,b){
-  const id=textValue(b.id,100),devEui=normalizeEui(b.devEui),type=textValue(b.type),bordcode=textValue(b.bordcode,40),project=textValue(b.project);
+  const id=textValue(b.id,100),devEui=normalizeEui(b.devEui),type=textValue(b.type),bordcode=textValue(b.bordcode,40),project=textValue(b.project),notes=textValue(b.notes,2000);
   if(!id || !type || !validEui(devEui)) fail('Materiaal-ID, type en geldig DevEUI zijn verplicht.');
   if(await db.prepare('SELECT 1 FROM trackers WHERE id=? OR dev_eui=?').bind(id,devEui).first()) fail('Materiaal-ID of DevEUI is al gekoppeld.');
   let proj=null;
   if(project){proj=await db.prepare('SELECT project_number,project FROM projects WHERE project=?').bind(project).first();if(!proj)fail('Project bestaat niet.');}
-  const materiaal=type==='Verkeersbord'&&bordcode?`Bord ${bordcode} (${id})`:`${type} (${id})`;
-  const batch=[db.prepare('INSERT INTO trackers(id,dev_eui,materiaal,type,bordcode,project) VALUES(?,?,?,?,?,?)')
-    .bind(id,devEui,materiaal,type,bordcode||null,proj?.project||null)];
+  const materiaal=textValue(b.materiaal,200)||(type==='Verkeersbord'&&bordcode?`Bord ${bordcode} (${id})`:`${type} (${id})`);
+  const batch=[db.prepare('INSERT INTO trackers(id,dev_eui,materiaal,type,bordcode,project,notes) VALUES(?,?,?,?,?,?,?)')
+    .bind(id,devEui,materiaal,type,bordcode||null,proj?.project||null,notes)];
   if(proj)batch.push(db.prepare("INSERT INTO project_assignments(tracker_id,project_number,project_name,assigned_at,note) VALUES(?,?,?,?,'Geregistreerd en gekoppeld')")
     .bind(id,proj.project_number,proj.project,now()));
   await db.batch(batch);
-  return {id,devEui,materiaal,type,project:proj?.project||null};
+  return {id,devEui,materiaal,type,bordcode,project:proj?.project||null,notes};
+}
+export async function trackerUpdate(db,currentId,b){
+  if (!b || typeof b !== 'object' || Array.isArray(b)) fail('Ongeldige trackerwijziging.');
+  const old=await db.prepare('SELECT * FROM trackers WHERE id=?').bind(currentId).first();
+  if (!old) fail('Materiaal/tracker niet gevonden.');
+  const id=textValue(b.id ?? old.id,100);
+  const devEui=normalizeEui(b.devEui ?? old.dev_eui);
+  const materiaal=textValue(b.materiaal ?? old.materiaal,200);
+  const type=textValue(b.type ?? old.type,80);
+  const bordcode=textValue(b.bordcode ?? old.bordcode,40);
+  const notes=textValue(b.notes ?? old.notes,2000);
+  const project=textValue(b.project === undefined ? old.project : b.project);
+  if (!id || !materiaal || !type || !validEui(devEui)) fail('Materiaal-ID, naam, type en geldig DevEUI zijn verplicht.');
+  const duplicate=await db.prepare('SELECT id FROM trackers WHERE (id=? OR dev_eui=?) AND id<>?')
+    .bind(id,devEui,old.id).first();
+  if (duplicate) fail('Materiaal-ID of DevEUI is al gekoppeld.');
+  let proj=null;
+  if (project) {
+    proj=await db.prepare('SELECT project_number,project,status FROM projects WHERE project=?').bind(project).first();
+    if (!proj) fail('Project bestaat niet.');
+    if (proj.status === 'Afgerond' && proj.project !== old.project) fail('Project is afgerond.');
+  }
+  const changedProject=(proj?.project || '') !== (old.project || '');
+  const changedId=id !== old.id;
+  const batch=[
+    db.prepare('UPDATE trackers SET id=?,dev_eui=?,materiaal=?,type=?,bordcode=?,project=?,notes=? WHERE id=?')
+      .bind(id,devEui,materiaal,type,bordcode||null,proj?.project||null,notes,old.id)
+  ];
+  if (changedId) {
+    batch.push(db.prepare('UPDATE tracker_history SET tracker_id=? WHERE tracker_id=?').bind(id,old.id));
+    batch.push(db.prepare('UPDATE project_assignments SET tracker_id=? WHERE tracker_id=?').bind(id,old.id));
+  }
+  if (changedProject) {
+    const time=now();
+    batch.push(db.prepare('UPDATE project_assignments SET unassigned_at=? WHERE tracker_id=? AND unassigned_at IS NULL').bind(time,id));
+    if (proj) batch.push(db.prepare('INSERT INTO project_assignments(tracker_id,project_number,project_name,assigned_at,note) VALUES(?,?,?,?,?)')
+      .bind(id,proj.project_number,proj.project,time,'Project gewijzigd bij bewerken tracker'));
+  }
+  await db.batch(batch);
+  return {id,devEui,materiaal,type,bordcode,project:proj?.project||null,notes};
 }
 export async function trackerAssign(db,id,project,note){
   const old=await db.prepare('SELECT id FROM trackers WHERE id=?').bind(id).first();if(!old)fail('Materiaal/tracker niet gevonden.');
