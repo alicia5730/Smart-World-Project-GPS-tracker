@@ -1,3 +1,4 @@
+import { exportEvents } from './export-data.js';
 // RM Verkeerstechniek original dashboard API on Cloudflare Workers + one D1 database.
 // GET /index.html, app.js, styles.css, live-data.js, tracker-usb.js and assets
 // are exact originals copied from dashboard-demo/ (only live-data.js is cloud-adapted).
@@ -218,6 +219,10 @@ async function route(request,env){
   if(path.startsWith('/api/')){
     if(!user)return problem('Inloggen vereist.',401);
     const admin=user.role==='admin',writer=user.role!=='viewer';
+    if(path==='/api/export/events'&&method==='POST'){
+      try{return json(await exportEvents(env.DB,await readJson(request,12000)));}
+      catch(e){return problem(e.message,400);}
+    }
     if(path==='/api/data'&&method==='GET')return json(await store.allData(env.DB));
     if(path==='/api/trackers'&&method==='GET')return json(await store.snapshot(env.DB));
     if(path==='/api/trackers/unregistered'&&method==='GET')return writer?json({ok:true,trackers:await store.unregistered(env.DB)}):problem('Alleen medewerkers en beheerders.',403);
