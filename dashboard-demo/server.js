@@ -591,6 +591,26 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
+  // Materiaalgegevens wijzigen zonder historische GPS-data te overschrijven.
+  const trackerEdit = urlPath.match(/^\/api\/trackers\/([^/]+)$/);
+  if (trackerEdit && req.method === 'PUT') {
+    const session = parseSessionFromReq(req);
+    if (!session) return sendJson(res, 401, { error: 'Inloggen vereist.' });
+    if (session.role === 'viewer') return sendJson(res, 403, { ok: false, error: 'Alleen-lezen accounts mogen geen trackers wijzigen.' });
+    try {
+      const oldId = decodeURIComponent(trackerEdit[1]);
+      const updated = db.updateTracker(oldId, await readJsonBody(req));
+      db.logAudit({
+        actorPhone: session.phone, actorName: session.name, action: 'TRACKER_UPDATED',
+        details: `Materiaal ${oldId} gewijzigd naar ${updated.id}, project: ${updated.project || 'geen project'}`
+      });
+      notifyLiveClients();
+      return sendJson(res, 200, { ok: true, tracker: updated });
+    } catch (err) {
+      return sendJson(res, 400, { ok: false, error: err.message });
+    }
+  }
+
   // US-03: Materiaal koppelen, ontkoppelen of overplaatsen
   if (urlPath.startsWith('/api/trackers/') && urlPath.endsWith('/assign') && req.method === 'POST') {
     const session = parseSessionFromReq(req);
