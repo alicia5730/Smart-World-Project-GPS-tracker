@@ -1,0 +1,46 @@
+name: Tracker editing tests
+
+on:
+  pull_request:
+    paths:
+      - 'cloudflare/**'
+      - 'dashboard-demo/**'
+      - '.github/workflows/test-tracker-edit.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: cloudflare/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Validate JavaScript syntax
+        run: |
+          node --check cloudflare/src/cloud-db.js
+          node --check cloudflare/src/index.js
+          node --check cloudflare/public/app.js
+          node --check cloudflare/public/live-data.js
+          node --check dashboard-demo/db.js
+          node --check dashboard-demo/server.js
+          node --check dashboard-demo/app.js
+          node --check dashboard-demo/live-data.js
+      - name: Install Worker dependencies
+        run: npm ci --prefix cloudflare --no-audit --no-fund
+      - name: Cloudflare unit tests
+        run: npm test --prefix cloudflare
+      - name: Verify all D1 migrations (in memory)
+        run: |
+          python cloudflare/tests/test_schema.py
+          python cloudflare/tests/test_full_schema.py
+      - name: Local SQLite integration tests (isolated temp database)
+        run: node --test dashboard-demo/test-integration.js
