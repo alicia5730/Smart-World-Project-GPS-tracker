@@ -147,7 +147,8 @@
       t.melding = (t.batterijPct <= 10 ? 'Batterij kritiek' : 'Batterij bijna leeg') + ' (' + t.batterijPct + '% geschat; ongekalibreerd).';
       return t;
     }
-    if (t.batterijStatus && t.batterijStatus.indexOf('Lage spanningsmeting') === 0) {
+    if ((Number.isFinite(t.batterijSpanning) && t.batterijSpanning >= 2.5 && t.batterijSpanning <= 3.7) ||
+        (t.batterijStatus && t.batterijStatus.indexOf('Lage spanningsmeting') === 0)) {
       t.status = 'low_battery';
       t.melding = 'Lage batterijspanning gemeten (' +
         (Number.isFinite(t.batterijSpanning) ? t.batterijSpanning.toFixed(2) + ' V' : 'onbekend') +
