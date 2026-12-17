@@ -1066,3 +1066,6 @@ tbody tr.selected {
   width: 145px;
   background: #ffffff;
 }
+
+/* RM Excel report centre */
+#rm-export-dialog{border:0;border-radius:16px;padding:0;width:min(720px,94vw);max-height:90vh;color:#173c59;background:#fff;box-shadow:0 20px 70px #173c5955}#rm-export-dialog::backdrop{background:#102b42aa}.rm-export-form{padding:24px;display:grid;gap:14px}.rm-export-form h2,.rm-export-form p{margin:0}.rm-export-form fieldset{border:1px solid #d5e0e8;border-radius:10px;padding:12px;display:grid;gap:8px;min-width:0}.rm-export-form legend{font-weight:700;color:#173c59}.rm-export-form label{display:block}.rm-export-form select:not([multiple]),.rm-export-form input[type=date]{padding:7px;border:1px solid #aebfcd;border-radius:6px}.rm-export-form select[multiple]{display:block;width:100%;margin-top:5px;border:1px solid #aebfcd;border-radius:6px;padding:5px}.rm-export-form option{padding:5px}.rm-export-form small{color:#536b7d}.rm-export-actions{display:flex;justify-content:flex-end;gap:12px;flex-wrap:wrap}.rm-export-status{color:#a34820;overflow-wrap:anywhere}.rm-export-dates:not([hidden]){display:flex;gap:12px;flex-wrap:wrap}
