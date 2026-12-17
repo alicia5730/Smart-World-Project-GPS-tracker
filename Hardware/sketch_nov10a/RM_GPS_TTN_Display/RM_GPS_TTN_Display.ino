@@ -69,6 +69,13 @@ static const int32_t MOTION_THRESHOLD = 1200;
 static const uint8_t GPS_POWER = 3, GPS_RX = 33, GPS_TX = 34;
 static const uint8_t LIS_SDA = 4, LIS_SCL = 5;
 static const uint8_t BAT_READ = 1, BAT_ENABLE = 2;
+// Batterijpercentage en waarschuwingen
+static const int BAT_LOW_PERCENT = 20;
+static const int BAT_CRITICAL_PERCENT = 10;
+
+static const float BAT_CALIBRATION_FACTOR = 1.0f;
+
+int cachedBatteryPercent = -1;
 
 uint8_t devEui[8] = {}, appEui[8] = {}, appKey[16] = {};
 uint8_t nwkSKey[16] = {}, appSKey[16] = {};
@@ -300,6 +307,11 @@ uint16_t batteryMv() {
     samples[j + 1] = value;
   }
   uint32_t mV = uint32_t(lroundf(float(samples[2]) * 4.9f));
+  Serial.printf(
+    "BAT DEBUG: ADC=%u mV, BEREKEND=%lu mV\n",
+    unsigned(samples[2]),
+    (unsigned long)mV
+  );
   return mV >= 2500 && mV <= 4400 ? uint16_t(mV) : 0;
 }
 bool joined() {
@@ -307,6 +319,54 @@ bool joined() {
   mib.Type = MIB_NETWORK_JOINED;
   return LoRaMacMibGetRequestConfirm(&mib) == LORAMAC_STATUS_OK && mib.Param.IsNetworkJoined;
 }
+int batteryPercentage(uint16_t batteryMv) {
+  if (batteryMv < 2500 || batteryMv > 4400) {
+    return -1;
+  }
+
+  float voltage = batteryMv * BAT_CALIBRATION_FACTOR;
+
+  // Indicatieve ontlaadcurve voor een 1S Li-ion/LiPo
+  static const uint16_t voltages[] = {
+    3300, 3500, 3600, 3700, 3750,
+    3800, 3850, 3900, 4000, 4100, 4200
+  };
+
+  static const uint8_t percentages[] = {
+    0, 5, 10, 20, 30,
+    40, 50, 60, 75, 90, 100
+  };
+
+  const int count = sizeof(voltages) / sizeof(voltages[0]);
+
+  if (voltage <= voltages[0]) return 0;
+  if (voltage >= voltages[count - 1]) return 100;
+
+  for (int i = 1; i < count; i++) {
+    if (voltage <= voltages[i]) {
+      float fraction =
+        (voltage - voltages[i - 1]) /
+        (voltages[i] - voltages[i - 1]);
+
+      return int(lroundf(
+        percentages[i - 1] +
+        fraction * (percentages[i] - percentages[i - 1])
+      ));
+    }
+  }
+
+  return -1;
+}
+
+const char* batteryStatus(int percentage) {
+  if (percentage < 0) return "ONBEKEND";
+  if (percentage <= BAT_CRITICAL_PERCENT) return "KRITIEK";
+  if (percentage <= BAT_LOW_PERCENT) return "LAAG";
+  if (percentage <= 50) return "MATIG";
+
+  return "GOED";
+}
+
 bool buildFrame(uint8_t reason) {
   bool fix = gpsFresh();
   uint8_t sats = (gps.satellites.isValid() && gps.satellites.age() <= 10000)
@@ -333,9 +393,30 @@ void requestImmediateSend(uint8_t reason) {
 
 void updateBatteryScreen() {
   const uint32_t now = millis();
-  if (lastBatteryRead && uint32_t(now - lastBatteryRead) < BATTERY_REFRESH_MS) return;
+
+  if (lastBatteryRead &&
+      uint32_t(now - lastBatteryRead) < BATTERY_REFRESH_MS) {
+    return;
+  }
+
   lastBatteryRead = now;
-  cachedBatteryMv = batteryMv();  // ruwe mediane ADC-meting
+  cachedBatteryMv = batteryMv();
+  cachedBatteryPercent = batteryPercentage(cachedBatteryMv);
+
+  Serial.printf(
+    "BAT STATUS: %u mV | Percentage=%d%% | Status=%s\n",
+    unsigned(cachedBatteryMv),
+    cachedBatteryPercent,
+    batteryStatus(cachedBatteryPercent)
+  );
+
+  if (cachedBatteryPercent >= 0 &&
+      cachedBatteryPercent <= BAT_CRITICAL_PERCENT) {
+    Serial.println("WAARSCHUWING: batterij kritiek!");
+  } else if (cachedBatteryPercent >= 0 &&
+             cachedBatteryPercent <= BAT_LOW_PERCENT) {
+    Serial.println("WAARSCHUWING: batterij bijna leeg!");
+  }
 }
 
 void displayLine(uint8_t line, String s, uint16_t color = ST7735_WHITE) {
@@ -417,8 +498,27 @@ void drawOverview() {
     displayLine(0, "BAT / SENSOR 4-4", ST7735_CYAN);
     displayLine(1, cachedBatteryMv ? String("BAT: ") + String(cachedBatteryMv / 1000.0f, 3) + "V"
                                    : "BAT: ONBEKEND");
-    displayLine(2, "PERCENT: ONBEKEND");
-    displayLine(3, "Li-ion 1S ADC", ST7735_YELLOW);
+    uint16_t batteryColor =
+      cachedBatteryPercent < 0 ? ST7735_WHITE :
+      cachedBatteryPercent <= 20 ? ST7735_RED :
+      cachedBatteryPercent <= 50 ? ST7735_YELLOW :
+      ST7735_GREEN;
+
+    displayLine(
+        2,
+        cachedBatteryPercent >= 0
+            ? String("BAT EST: ") +
+              String(cachedBatteryPercent) + "%"
+            : "BAT: ONBEKEND",
+        batteryColor
+    );
+
+    displayLine(
+        3,
+        String("STATUS: ") +
+        batteryStatus(cachedBatteryPercent),
+        batteryColor
+    );
     displayLine(4, String("LIS2DW12: ") + (sensorOK ? "OK" : "GEEN"), sensorOK ? ST7735_GREEN : ST7735_RED);
     displayLine(5, String("BEWEGING: ") + (motionActive ? "JA" : "NEE"));
     displayLine(6, String("GPS NMEA: ") + String(gps.charsProcessed()));
