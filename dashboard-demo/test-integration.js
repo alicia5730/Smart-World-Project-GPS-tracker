@@ -70,6 +70,36 @@ test('Gedeelde TTN events + projectregistratie + onbekende tracker', () => {
     const change = db.assignTrackerToProject('J16-001', null);
     assert.equal(change.project, null);
     assert.equal(db.getAllData().trackers.find(t => t.id === 'J16-001').project, '');
+
+    // Bewerken: alle metadata, hernummering, project en historiek blijven consistent.
+    const historyDb = new DatabaseSync(db.DB_PATH);
+    try {
+      historyDb.prepare('INSERT INTO tracker_history(tracker_id,tijd,plaats,lat,lon) VALUES(?,?,?,?,?)')
+        .run('J16-001', '2026-12-14T08:00:00Z', 'Zeewolde', 52.3, 5.5);
+    } finally { historyDb.close(); }
+    const edited = db.updateTracker('J16-001', {
+      id: 'J16-002', devEui: '70B3D57ED0000001', type: 'Afzethek',
+      materiaal: 'Afzethek zuid', bordcode: '', project: 'Test Zeewolde',
+      notes: 'Let op: materiaal verplaatst door klant'
+    });
+    assert.equal(edited.id, 'J16-002');
+    assert.equal(edited.notes, 'Let op: materiaal verplaatst door klant');
+    assert.equal(edited.project, 'Test Zeewolde');
+    const changed = db.getLiveSnapshot().trackers.find(t => t.id === 'J16-002');
+    assert.equal(changed.type, 'Afzethek');
+    assert.equal(changed.materiaal, 'Afzethek zuid');
+    assert.equal(changed.laatstBijgewerkt, '2026-12-15T11:20:00Z');
+    assert.equal(changed.notes, edited.notes);
+    const checkDb = new DatabaseSync(db.DB_PATH);
+    try {
+      assert.equal(checkDb.prepare('SELECT tracker_id FROM tracker_history').get().tracker_id, 'J16-002');
+      assert.equal(checkDb.prepare('SELECT COUNT(*) AS n FROM project_assignments WHERE tracker_id=? AND unassigned_at IS NULL').get('J16-002').n, 1);
+    } finally { checkDb.close(); }
+    db.createTracker({ id: 'OTHER', devEui: '70B3D57ED0000002', type: 'Afzethek' });
+    assert.throws(() => db.updateTracker('J16-002', { id: 'OTHER' }), /al gekoppeld/);
+    assert.throws(() => db.updateTracker('J16-002', { devEui: '70B3D57ED0000002' }), /al gekoppeld/);
+    assert.throws(() => db.updateTracker('J16-002', { devEui: 'geen geldige eui' }), /geldig DevEUI/);
+    assert.equal(db.getAllData().trackers.find(t => t.id === 'J16-002').notes, edited.notes);
   } finally {
     db.close();
     fs.rmSync(dir, { recursive: true, force: true });
