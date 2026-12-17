@@ -12,7 +12,7 @@ const deviation=t=>Boolean(t.geofenceAlert);
 const project=t=>t.project||'Niet toegewezen';
 const dialog=document.createElement('dialog');
 dialog.id='rm-export-dialog';
-dialog.innerHTML='<form class="rm-export-form"><h2>Excel exporteren</h2><p>RM Verkeerstechniek · Rapportcentrum</p><fieldset><legend>Rapportonderdelen</legend>'+categories.map(([id,label])=>'<label><input type="checkbox" name="category" value="'+id+'" checked> '+label+'</label>').join('')+'</fieldset><fieldset><legend>Projecten en trackers (meerdere mogelijk)</legend><label>Projecten <select name="projects" multiple size="5"></select></label><small>Geen selectie = alle projecten</small><label>Trackers <select name="trackers" multiple size="5"></select></label><small>Geen selectie = alle trackers. Beide filters worden gecombineerd.</small></fieldset><fieldset><legend>Filters en periode</legend><label><input type="checkbox" name="deviationsOnly"> Alleen afwijkende materialen</label><label><input type="checkbox" name="maintenanceOnly"> Alleen onderhoud nodig</label><label>Periode <select name="period"><option value="7">7 dagen</option><option value="30" selected>30 dagen</option><option value="90">90 dagen</option><option value="all">Alle beschikbare historie</option><option value="custom">Zelf kiezen</option></select></label><div class="rm-export-dates" hidden><label>Vanaf <input type="date" name="from"></label><label>Tot en met <input type="date" name="to"></label></div><small>Periode geldt voor historische meldingen en GPS. Materiaal, onderhoud en afwijkingen zijn actuele momentopnamen; projectfilter gebruikt huidige koppeling.</small></fieldset><fieldset><legend>Opmaak</legend><label><input type="checkbox" name="summary" checked> Overzicht en projecttotalen</label></fieldset><p role="status" class="rm-export-status"></p><div class="rm-export-actions"><button type="button" class="btn btn-ghost" data-close>Annuleren</button><button type="submit" class="btn btn-excel">Download Excel (.xlsx)</button></div></form>';
+dialog.innerHTML='<form class="rm-export-form"><h2>Excel exporteren</h2><p>RM Verkeerstechniek · Rapportcentrum</p><fieldset><legend>Rapportonderdelen</legend>'+categories.map(([id,label])=>'<label><input type="checkbox" name="category" value="'+id+'" checked> '+label+'</label>').join('')+'</fieldset><fieldset><legend>Projecten en trackers (meerdere mogelijk)</legend><label>Projecten <select name="projects" multiple size="5"></select></label><small>Geen selectie = alle projecten</small><label>Trackers <select name="trackers" multiple size="5"></select></label><small>Geen selectie = alle trackers. Beide filters worden gecombineerd.</small></fieldset><fieldset><legend>Filters en periode</legend><label><input type="checkbox" name="deviationsOnly"> Alleen afwijkende materialen</label><label><input type="checkbox" name="maintenanceOnly"> Alleen onderhoud nodig</label><label>Periode <select name="period"><option value="7">7 dagen</option><option value="30" selected>30 dagen</option><option value="90">90 dagen</option><option value="all">Alle beschikbare historie</option><option value="custom">Zelf kiezen</option></select></label><div class="rm-export-dates" hidden><label>Vanaf <input type="date" name="from"></label><label>Tot en met <input type="date" name="to"></label></div><small>Periode geldt voor historische meldingen en GPS. Materiaal, onderhoud en afwijkingen zijn actuele momentopnamen; projectfilter gebruikt huidige koppeling.</small></fieldset><fieldset><legend>Opmaak</legend><label><input type="checkbox" name="summary" checked> Overzicht en projecttotalen</label><label><input type="checkbox" name="graphs" checked> Grafieken en visuele statistieken</label></fieldset><p role="status" class="rm-export-status"></p><div class="rm-export-actions"><button type="button" class="btn btn-ghost" data-close>Annuleren</button><button type="submit" class="btn btn-excel">Download Excel (.xlsx)</button></div></form>';
 document.body.append(dialog);
 const form=dialog.querySelector('form'), el=n=>form.elements.namedItem(n), status=dialog.querySelector('[role=status]'), submit=form.querySelector('[type=submit]');
 const selections=n=>Array.from(el(n).selectedOptions,o=>o.value);
@@ -57,6 +57,46 @@ function sheet(wb,name,headers,rows,meta){
  headers.forEach((h,i)=>{ws.getColumn(i+1).width=Math.min(48,Math.max(15,h.length+4,...rows.slice(0,200).map(r=>String(r[i]??'').length+2)));});
  return ws;
 }
+// ExcelJS does not write native Excel charts. Embed sharp, offline PNG charts
+// generated from the same filtered rows; the underlying figures remain numeric cells.
+function addReportCharts(wb,rows,history,meta,includeHistory){
+ const ws=wb.addWorksheet('Grafieken',{properties:{tabColor:{argb:'FF173C59'}}});
+ for(let i=1;i<=16;i++)ws.getColumn(i).width=12;
+ ws.mergeCells('A1:P1');ws.getCell('A1').value='RM VERKEERSTECHNIEK  |  GRAFIEKEN';
+ ws.getCell('A1').font={bold:true,size:19,color:{argb:'FFFFFFFF'}};ws.getCell('A1').fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF173C59'}};ws.getRow(1).height=34;
+ ws.mergeCells('A2:P2');ws.getCell('A2').value=meta;ws.getRow(2).height=24;
+ ws.mergeCells('A3:P3');ws.getCell('A3').value='Grafieken zijn momentopnamen bij export; broncijfers staan onderaan. Batterijpercentages zijn indicatief.';
+ const charts=[];
+ const colors=['#27805C','#B83C45','#C66A28','#187D86','#7353A2','#64748B'];
+ const count=fn=>rows.filter(fn).length;
+ charts.push({title:'TTN-verbindingsstatus',labels:['Actief','Inactief','Onbekend'],values:['Actief','Inactief','Onbekend'].map(v=>count(t=>health(t)===v)),colors:[colors[0],colors[1],colors[5]],donut:true});
+ charts.push({title:'Onderhoudsbehoefte',labels:['Onderhoud nodig','Geen onderhoudssignaal'],values:[count(maintain),rows.length-count(maintain)],colors:[colors[2],colors[0]],donut:true});
+ charts.push({title:'Projectzone',labels:['Buiten zone','Binnen zone','Onbekend / niet gekoppeld'],values:[count(deviation),count(t=>!deviation(t)&&Number.isFinite(t.afstandKm)&&Boolean(t.project)),count(t=>!deviation(t)&&(!Number.isFinite(t.afstandKm)||!t.project))],colors:[colors[1],colors[0],colors[5]],donut:true});
+ const bins=[['Kritiek (0–10%)',t=>Number.isFinite(t.batterijPct)&&t.batterijPct<=10],['Laag (11–20%)',t=>t.batterijPct>10&&t.batterijPct<=20],['Matig (21–50%)',t=>t.batterijPct>20&&t.batterijPct<=50],['Goed (>50%)',t=>t.batterijPct>50],['Onbekend',t=>!Number.isFinite(t.batterijPct)]];
+ charts.push({title:'Batterijstatus (indicatief)',labels:bins.map(b=>b[0]),values:bins.map(b=>count(b[1])),colors:[colors[1],colors[2],'#D5A82B',colors[0],colors[5]]});
+ const projects=new Map();for(const t of rows)projects.set(project(t),(projects.get(project(t))||0)+1);
+ const ranked=[...projects].sort((a,b)=>b[1]-a[1]||a[0].localeCompare(b[0],'nl'));const top=ranked.slice(0,8);if(ranked.length>8)top.push(['Overige projecten',ranked.slice(8).reduce((a,b)=>a+b[1],0)]);
+ charts.push({title:'Trackers per project (top 8 + overige)',labels:top.map(x=>x[0]),values:top.map(x=>x[1]),colors:[colors[3]]});
+ if(includeHistory){const types=['beweging','periodiek','opstart'];charts.push({title:'TTN-meldingen in geselecteerde periode',labels:['Beweging','Periodiek','Opstart'],values:types.map(v=>history.filter(x=>x.event_type===v).length),colors:[colors[4],colors[3],colors[5]]});}
+ const draw=chart=>{
+  const canvas=document.createElement('canvas');canvas.width=900;canvas.height=460;const ctx=canvas.getContext('2d');
+  ctx.fillStyle='#F0F5F8';ctx.fillRect(0,0,900,460);ctx.fillStyle='#FFFFFF';ctx.fillRect(12,12,876,436);
+  ctx.fillStyle='#173C59';ctx.font='bold 27px Arial';ctx.fillText(chart.title,32,55,835);
+  const total=chart.values.reduce((a,b)=>a+b,0);const color=i=>chart.colors[i%chart.colors.length];
+  if(!total){ctx.font='24px Arial';ctx.fillStyle='#64748B';ctx.fillText('Geen gegevens voor deze selectie',32,130);return canvas.toDataURL('image/png');}
+  if(chart.donut){
+    let angle=-Math.PI/2;chart.values.forEach((v,i)=>{if(!v)return;const next=angle+v/total*Math.PI*2;ctx.beginPath();ctx.arc(218,245,115,angle,next);ctx.arc(218,245,74,next,angle,true);ctx.closePath();ctx.fillStyle=color(i);ctx.fill();angle=next;});
+    ctx.fillStyle='#173C59';ctx.textAlign='center';ctx.font='bold 42px Arial';ctx.fillText(String(total),218,255);ctx.textAlign='left';
+    chart.labels.forEach((label,i)=>{const y=144+i*63;ctx.fillStyle=color(i);ctx.fillRect(420,y-18,22,22);ctx.fillStyle='#173C59';ctx.font='22px Arial';ctx.fillText(label,454,y,380);ctx.font='bold 22px Arial';ctx.fillText(chart.values[i]+' ('+Math.round(chart.values[i]/total*100)+'%)',454,y+27);});
+  }else{
+    const max=Math.max(...chart.values,1),step=Math.min(58,350/Math.max(chart.labels.length,1));chart.labels.forEach((label,i)=>{const y=90+i*step;ctx.fillStyle='#173C59';ctx.font='20px Arial';ctx.fillText(label,32,y+21,290);ctx.fillStyle='#E8EFF4';ctx.fillRect(340,y,435,25);ctx.fillStyle=color(i);ctx.fillRect(340,y,435*chart.values[i]/max,25);ctx.fillStyle='#173C59';ctx.font='bold 20px Arial';ctx.fillText(String(chart.values[i]),790,y+21,75);});
+  }return canvas.toDataURL('image/png');
+ };
+ charts.forEach((chart,i)=>{const image=wb.addImage({base64:draw(chart),extension:'png'});ws.addImage(image,{tl:{col:(i%2)*8,row:4+Math.floor(i/2)*15},ext:{width:670,height:342},editAs:'oneCell'});});
+ let row=6+Math.ceil(charts.length/2)*15;ws.getCell('A'+row).value='BRONCIJFERS';ws.getRow(row).font={bold:true,color:{argb:'FF173C59'}};
+ for(const chart of charts){row+=2;ws.getCell('A'+row).value=chart.title;ws.getRow(row).font={bold:true};chart.labels.forEach((label,i)=>{row++;ws.getCell('A'+row).value=label;ws.getCell('E'+row).value=chart.values[i];});}
+}
+
 form.addEventListener('submit',async e=>{
  e.preventDefault();submit.disabled=true;status.textContent='Rapport voorbereiden…';
  try{
@@ -90,6 +130,7 @@ form.addEventListener('submit',async e=>{
  sheet(wb,'Systeemmeldingen',[...cols,'Type melding','Details','Tijdstip'],alerts,meta);
  }
  if(chosen.has('gps'))sheet(wb,'GPS-historie',[...cols,'GPS-tijd','Ontvangsttijd','Latitude','Longitude','Satellieten','Type'],history.filter(x=>x.gps_valid&&x.latitude!=null&&x.longitude!=null&&map.has(x.dev_eui)).map(x=>[...base(map.get(x.dev_eui)),dt(x.gps_time),dt(x.received_at),x.latitude,x.longitude,x.satellites,x.event_type]),meta);
+ if(el('graphs').checked)addReportCharts(wb,rows,history,meta,chosen.has('alerts')||chosen.has('gps'));
  const bytes=await wb.xlsx.writeBuffer();const url=URL.createObjectURL(new Blob([bytes],{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'}));
  const a=document.createElement('a');a.href=url;a.download='RM_Rapport_'+new Date().toISOString().slice(0,10)+'.xlsx';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);status.textContent='Excel-rapport aangemaakt.';
  }catch(error){status.textContent=error.message;}finally{submit.disabled=false;}
