@@ -530,6 +530,10 @@ function importBulk({ projects = {}, trackers = [] }) {
         t.batterijPct != null ? Number(t.batterijPct) : null,
         t.batterijSpanning != null ? Number(t.batterijSpanning) : null
       );
+      if (Object.prototype.hasOwnProperty.call(t, 'notes')) {
+        db.prepare('UPDATE trackers SET notes=? WHERE id=?')
+          .run(String(t.notes || '').trim().slice(0, 2000), t.id);
+      }
 
       // Importhistorie alleen initialiseren als deze tracker nog geen geschiedenis heeft.
       if (hasCoords && Array.isArray(t.history) && t.history.length > 0 &&
