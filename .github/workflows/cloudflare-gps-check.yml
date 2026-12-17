@@ -1,7 +1,7 @@
 name: Cloudflare GPS Full Dashboard CI
 on:
   push:
-    branches: ["fix/gps-motion-ttn-pipeline"]
+    branches: ["main"]
     paths:
       - 'cloudflare/**'
       - '.github/workflows/cloudflare-gps-check.yml'
@@ -32,6 +32,9 @@ jobs:
           node --check cloudflare/src/totp.js
           node --check cloudflare/public/app.js
           node --check cloudflare/public/live-data.js
+          node --check cloudflare/public/export-center.js
+          node --check cloudflare/public/tracker-usb.js
+          node --check cloudflare/src/export-data.js
       - name: Configure local-only test secrets
         run: |
           printf 'SESSION_SECRET="%s"\nTTN_WEBHOOK_PASSWORD="%s"\nBOOTSTRAP_TOKEN="%s"\n' \
