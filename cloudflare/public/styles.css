@@ -1096,3 +1096,6 @@ tbody tr.selected {
   .tracker-monitor-panel .card-header { flex-direction: column; }
   .tracker-health-counts { justify-content: flex-start; }
 }
+
+/* Bewerkbare trackerinformatie, gelijk aan bestaande formulierstijl. */
+.form-field textarea { width: 100%; box-sizing: border-box; padding: 8px 10px; border: 1px solid var(--border); border-radius: 7px; background: #fff; color: var(--text); font: inherit; resize: vertical; }
