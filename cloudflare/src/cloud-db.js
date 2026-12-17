@@ -241,6 +241,9 @@ export async function importWorkbook(db,body){
       .bind(id,eui,materiaal,type,textValue(t.bordcode)||null,textValue(t.project)||null,
         lat===null?null:textValue(t.locatieNaam),lat,lon,t.laatstBijgewerkt||null,lat===null?null:t.lastGpsAt||t.laatstBijgewerkt||null,
         t.batterijPct==null?null:Number(t.batterijPct),t.batterijSpanning==null?null:Number(t.batterijSpanning)).run();
+    // Een oudere Excel-import mag later toegevoegde notities niet wissen.
+    if(Object.prototype.hasOwnProperty.call(t,'notes'))
+      await db.prepare('UPDATE trackers SET notes=? WHERE id=?').bind(textValue(t.notes,2000),id).run();
     if(Array.isArray(t.history)&&t.history.length){
       const stmts=[];
       for(const h of t.history.slice(-100)){
