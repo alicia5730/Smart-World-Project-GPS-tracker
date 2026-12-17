@@ -12,6 +12,8 @@
 
   const historyCache = new Map();
   const historyLoading = new Set();
+  const historyVersions = new Map();
+  const historyVersion = t => JSON.stringify([t.lastTtnContact, t.laatsteGpsFix, t.lat, t.lon]);
   const markerById = new Map();
   const addressCache = new Map();
   const addressPending = new Map();
@@ -295,7 +297,8 @@
 
   renderDetail = function () {
     const t = trackers.find(function (row) { return row.id === selectedId; });
-    if (t && t.devEui && !historyCache.has(t.devEui) && !historyLoading.has(t.devEui)) {
+    if (t && t.devEui && historyVersions.get(t.devEui) !== historyVersion(t) && !historyLoading.has(t.devEui)) {
+      const requestedVersion = historyVersion(t);
       historyLoading.add(t.devEui);
       fetch('/api/trackers/' + encodeURIComponent(t.devEui) + '/events?limit=100', {
         cache: 'no-store', credentials: 'same-origin'
@@ -305,6 +308,7 @@
       }).then(function (body) {
         const h = Array.isArray(body.history) ? body.history : [];
         historyCache.set(t.devEui, h);
+        historyVersions.set(t.devEui, requestedVersion);
         const current = trackers.find(function (row) { return row.devEui === t.devEui; });
         if (current) current.history = h;
         if (selectedId === t.id) { renderDetail(); renderHistoryOnMap(); }
@@ -573,7 +577,12 @@
     // minstens elke minuut, maar herteken niet 4.000 markers elke 20 seconden.
     const dataDigest = JSON.stringify([body.projects,body.trackers,body.movementAlerts,
       Math.floor(Date.now() / 60000)]);
-    if (dataDigest === lastDataDigest) return;
+    if (dataDigest === lastDataDigest) {
+      // Retry failed or superseded history requests on the next poll.
+      const selected = trackers.find(t => t.id === selectedId);
+      if (selected && historyVersions.get(selected.devEui) !== historyVersion(selected)) renderDetail();
+      return;
+    }
     lastDataDigest = dataDigest;
 
     PROJECTS = {};
