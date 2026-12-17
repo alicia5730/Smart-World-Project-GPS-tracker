@@ -57,7 +57,7 @@
   }
 
   function batteryLabel(t) {
-    if (Number.isFinite(t.batterijPct)) return t.batterijPct + '%';
+    if (Number.isFinite(t.batterijPct)) return t.batterijPct + '% geschat';
     if (Number.isFinite(t.batterijSpanning))
       return t.batterijSpanning.toFixed(2) + ' V (ruw; % onbekend)';
     return 'Onbekend';
@@ -138,11 +138,11 @@
         : 'Al langer dan 30 uur geen TTN-bericht: tracker inactief of buiten bereik.';
       return t;
     }
-    // Heltec meet een ruwe, ongekalibreerde spanning, geen betrouwbaar percentage.
+    // Heltec meet ruwe spanning; percentage is een indicatieve schatting.
     // Waarschuw indicatief bij een lage spanning, zonder een batterijduur te verzinnen.
-    if (Number.isFinite(t.batterijPct) && t.batterijPct < 20) {
+    if (Number.isFinite(t.batterijPct) && t.batterijPct <= 20) {
       t.status = 'low_battery';
-      t.melding = 'Batterij bijna leeg (' + t.batterijPct + '%).';
+      t.melding = (t.batterijPct <= 10 ? 'Batterij kritiek' : 'Batterij bijna leeg') + ' (' + t.batterijPct + '% geschat; ongekalibreerd).';
       return t;
     }
     if (t.batterijStatus && t.batterijStatus.indexOf('Lage spanningsmeting') === 0) {
